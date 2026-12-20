@@ -1,40 +1,648 @@
-import rawMapMapping from "./assets/map_mapping.json";
-import type { MapMapping } from "./types/contracts";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ApiError,
+  DiplomacyWsClient,
+  apiClient,
+  clearSession,
+  loadLastSession,
+  saveSession,
+  type StoredSession,
+  type WsConnectionStatus,
+} from "./api/client";
+import { DiplomacyMap } from "./components/DiplomacyMap";
+import { IconAlert, IconClose, IconLogout, IconRefresh } from "./components/Icons";
+import { LobbyView } from "./components/LobbyView";
+import { OrderPanel } from "./components/OrderPanel";
+import { ReplayBar } from "./components/ReplayBar";
+import { TemplateBar } from "./components/TemplateBar";
+import { useOrderBuilder } from "./state/useOrderBuilder";
+import type {
+  GameStateSnapshot,
+  PowerLegalOrders,
+  PowerName,
+  PresetTemplate,
+  ReplayTurnResponse,
+  TurnSummary,
+  WsServerEvent,
+} from "./types/contracts";
+import { POWER_COLORS, POWER_LABELS, POWER_SHORT, formatPhase } from "./utils/mapData";
 
-const mapMapping: MapMapping = rawMapMapping;
+function wsStatusLabel(status: WsConnectionStatus): string {
+  switch (status) {
+    case "open":
+      return "LIVE";
+    case "connecting":
+      return "VERBINDE";
+    case "reconnecting":
+      return "RECONNECT";
+    default:
+      return "OFFLINE";
+  }
+}
 
 export function App() {
-  const locationCount = Object.keys(mapMapping.engine_to_svg).length;
-  const coastCount = mapMapping.special_coasts.length;
+  const [session, setSession] = useState<StoredSession | null>(() =>
+    loadLastSession()
+  );
+  const [gameState, setGameState] = useState<GameStateSnapshot | null>(null);
+  const [legalOrders, setLegalOrders] = useState<
+    Partial<Record<PowerName, PowerLegalOrders>>
+  >({});
+  const [presets, setPresets] = useState<PresetTemplate[]>([]);
+  const [turns, setTurns] = useState<TurnSummary[]>([]);
+  const [replayTurnNumber, setReplayTurnNumber] = useState<number | null>(null);
+  const [replayTurn, setReplayTurn] = useState<ReplayTurnResponse | null>(null);
+  const [replayLoading, setReplayLoading] = useState(false);
+
+  const [wsStatus, setWsStatus] = useState<WsConnectionStatus>("closed");
+  const [busy, setBusy] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedPower, setSelectedPower] = useState<PowerName | null>(null);
+
+  const wsRef = useRef<DiplomacyWsClient | null>(null);
+
+  const me = useMemo(
+    () => gameState?.players.find((p) => p.id === session?.player_id) ?? null,
+    [gameState?.players, session?.player_id]
+  );
+
+  const myPowers = useMemo<PowerName[]>(() => me?.powers ?? [], [me?.powers]);
+
+  useEffect(() => {
+    if (myPowers.length > 0 && (!selectedPower || !myPowers.includes(selectedPower))) {
+      setSelectedPower(myPowers[0]);
+    }
+  }, [myPowers, selectedPower]);
+
+  const isReplay = replayTurn !== null;
+  const displaySnapshot = replayTurn ? replayTurn.state_before : gameState;
+
+  const orderBuilder = useOrderBuilder({
+    legalOrders,
+    myPowers,
+    phaseType: gameState?.phase_type ?? "M",
+    readOnly: isReplay || gameState?.status !== "ACTIVE",
+  });
+
+  const syncFromServerRef = useRef(orderBuilder.syncFromServer);
+  syncFromServerRef.current = orderBuilder.syncFromServer;
+
+  const loadAuxData = useCallback(
+    async (gameId: string, token: string, status: string) => {
+      if (status === "LOBBY") {
+        setPresets([]);
+        setTurns([]);
+        return;
+      }
+      try {
+        const [presetRes, turnsRes] = await Promise.all([
+          apiClient.getPresets(gameId, undefined, token).catch(() => ({ presets: [] })),
+          apiClient.getTurns(gameId, token).catch(() => []),
+        ]);
+        setPresets(presetRes.presets);
+        setTurns(turnsRes);
+      } catch {
+        // Non-fatal auxiliary metadata load.
+      }
+    },
+    []
+  );
+
+  const handleWsEvent = useCallback(
+    (event: WsServerEvent) => {
+      switch (event.type) {
+        case "state_sync":
+          setGameState(event.state);
+          setLegalOrders(event.legal_orders);
+          syncFromServerRef.current(event.submitted_orders);
+          if (session) {
+            void loadAuxData(session.game_id, session.player_token, event.state.status);
+          }
+          break;
+        case "player_joined":
+          setGameState((prev) => {
+            if (!prev) return prev;
+            const exists = prev.players.some((p) => p.id === event.player.id);
+            return {
+              ...prev,
+              players: exists
+                ? prev.players.map((p) =>
+                    p.id === event.player.id ? event.player : p
+                  )
+                : [...prev.players, event.player],
+            };
+          });
+          break;
+        case "player_ready_changed":
+          setGameState((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p) =>
+                p.id === event.player_id ? { ...p, is_ready: event.is_ready } : p
+              ),
+            };
+          });
+          break;
+        case "orders_updated":
+          setGameState((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              players: prev.players.map((p) =>
+                p.powers.includes(event.power)
+                  ? { ...p, is_ready: event.is_ready }
+                  : p
+              ),
+            };
+          });
+          break;
+        case "phase_resolved":
+          setGameState(event.state);
+          setReplayTurnNumber(null);
+          setReplayTurn(null);
+          if (wsRef.current) {
+            wsRef.current.requestSync();
+          }
+          if (session) {
+            void loadAuxData(session.game_id, session.player_token, event.state.status);
+          }
+          break;
+        case "error":
+          setError(`${event.code}: ${event.message}`);
+          break;
+      }
+    },
+    [loadAuxData, session]
+  );
+
+  // Restore session and open WebSocket connection.
+  useEffect(() => {
+    if (!session) {
+      if (wsRef.current) {
+        wsRef.current.disconnect();
+        wsRef.current = null;
+      }
+      setWsStatus("closed");
+      return;
+    }
+
+    let cancelled = false;
+    const { game_id, player_token } = session;
+
+    const bootstrap = async () => {
+      setBusy(true);
+      try {
+        const sync = await apiClient.getSync(game_id, player_token);
+        if (cancelled) return;
+        setGameState(sync.state);
+        setLegalOrders(sync.legal_orders);
+        syncFromServerRef.current(sync.submitted_orders);
+        void loadAuxData(game_id, player_token, sync.state.status);
+      } catch (err) {
+        if (cancelled) return;
+        if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
+          clearSession(game_id);
+          setSession(null);
+          setGameState(null);
+          setError("Gespeicherte Sitzung ist ungueltig oder abgelaufen.");
+        } else {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Spielzustand konnte nicht geladen werden."
+          );
+        }
+      } finally {
+        if (!cancelled) setBusy(false);
+      }
+    };
+
+    void bootstrap();
+
+    const ws = new DiplomacyWsClient(game_id, player_token, {
+      onEvent: handleWsEvent,
+      onStatusChange: setWsStatus,
+    });
+    wsRef.current = ws;
+    ws.connect();
+
+    return () => {
+      cancelled = true;
+      ws.disconnect();
+      wsRef.current = null;
+    };
+  }, [handleWsEvent, loadAuxData, session]);
+
+  const handleCreateGame = async (
+    hostName: string,
+    playerCount: number,
+    discordWebhookUrl: string | null
+  ) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiClient.createGame({
+        host_name: hostName,
+        player_count: playerCount,
+        discord_webhook_url: discordWebhookUrl,
+      });
+      const nextSession: StoredSession = {
+        game_id: res.game_id,
+        join_code: res.join_code,
+        player_id: res.player_id,
+        player_token: res.player_token,
+        player_name: hostName,
+      };
+      saveSession(nextSession);
+      setGameState(res.state);
+      setSession(nextSession);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lobby konnte nicht erstellt werden.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleJoinGame = async (playerName: string, joinCode: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiClient.joinGame({
+        player_name: playerName,
+        join_code: joinCode,
+      });
+      const nextSession: StoredSession = {
+        game_id: res.game_id,
+        join_code: joinCode,
+        player_id: res.player_id,
+        player_token: res.player_token,
+        player_name: playerName,
+      };
+      saveSession(nextSession);
+      setGameState(res.state);
+      setSession(nextSession);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Beitritt fehlgeschlagen.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartGame = async () => {
+    if (!session) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiClient.startGame(session.game_id, session.player_token);
+      setGameState(res.state);
+      wsRef.current?.requestSync();
+      void loadAuxData(session.game_id, session.player_token, res.state.status);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Spielstart fehlgeschlagen.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLeaveGame = () => {
+    if (session) {
+      clearSession(session.game_id);
+    } else {
+      clearSession();
+    }
+    wsRef.current?.disconnect();
+    wsRef.current = null;
+    setSession(null);
+    setGameState(null);
+    setLegalOrders({});
+    setPresets([]);
+    setTurns([]);
+    setReplayTurnNumber(null);
+    setReplayTurn(null);
+    setError(null);
+  };
+
+  const handleSavePowerOrders = async (power: PowerName) => {
+    if (!session) return;
+    const orders = orderBuilder.draftOrders[power] ?? [];
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await apiClient.submitOrders(
+        session.game_id,
+        session.player_token,
+        { power, orders }
+      );
+      if (res.rejected.length > 0) {
+        const msg = res.rejected
+          .map((r) => `${r.order_str}: ${r.reason}`)
+          .join(" | ");
+        setError(`Befehl abgelehnt: ${msg}`);
+      }
+      orderBuilder.markSaved(power, res.accepted);
+      setGameState((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          players: prev.players.map((p) =>
+            p.id === session.player_id ? { ...p, is_ready: res.is_ready } : p
+          ),
+        };
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Befehle konnten nicht gespeichert werden."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSaveAllOrders = async (): Promise<boolean> => {
+    if (!session) return false;
+    const dirtyList = Array.from(orderBuilder.dirtyPowers);
+    if (dirtyList.length === 0) return true;
+    setSubmitting(true);
+    setError(null);
+    let ok = true;
+    try {
+      for (const power of dirtyList) {
+        const orders = orderBuilder.draftOrders[power] ?? [];
+        const res = await apiClient.submitOrders(
+          session.game_id,
+          session.player_token,
+          { power, orders }
+        );
+        orderBuilder.markSaved(power, res.accepted);
+        if (res.rejected.length > 0) {
+          ok = false;
+          const msg = res.rejected
+            .map((r) => `${r.order_str}: ${r.reason}`)
+            .join(" | ");
+          setError(`Befehl abgelehnt (${power}): ${msg}`);
+        }
+      }
+    } catch (err) {
+      ok = false;
+      setError(
+        err instanceof Error ? err.message : "Speichern fehlgeschlagen."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+    return ok;
+  };
+
+  const handleToggleReady = async () => {
+    if (!session || !gameState) return;
+    const targetReady = !(me?.is_ready ?? false);
+    if (targetReady && orderBuilder.dirtyPowers.size > 0) {
+      const savedOk = await handleSaveAllOrders();
+      if (!savedOk) return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await apiClient.toggleReady(
+        session.game_id,
+        session.player_token,
+        targetReady
+      );
+      setGameState(res.state);
+      if (res.phase_resolved) {
+        wsRef.current?.requestSync();
+        void loadAuxData(session.game_id, session.player_token, res.state.status);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Bereit-Status konnte nicht geaendert werden."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSelectReplayTurn = async (turnNumber: number | null) => {
+    if (turnNumber === null || !session) {
+      setReplayTurnNumber(null);
+      setReplayTurn(null);
+      return;
+    }
+    setReplayLoading(true);
+    setError(null);
+    try {
+      const data = await apiClient.getReplayTurn(
+        session.game_id,
+        turnNumber,
+        session.player_token
+      );
+      setReplayTurnNumber(turnNumber);
+      setReplayTurn(data);
+      orderBuilder.resetBuilder();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Replay-Phase konnte nicht geladen werden."
+      );
+    } finally {
+      setReplayLoading(false);
+    }
+  };
+
+  const handleManualSync = async () => {
+    if (!session) return;
+    try {
+      const sync = await apiClient.getSync(session.game_id, session.player_token);
+      setGameState(sync.state);
+      setLegalOrders(sync.legal_orders);
+      orderBuilder.syncFromServer(sync.submitted_orders);
+      void loadAuxData(session.game_id, session.player_token, sync.state.status);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Sync fehlgeschlagen.");
+    }
+  };
+
+  // Lobby or waiting room
+  if (!session || !gameState || gameState.status === "LOBBY") {
+    return (
+      <LobbyView
+        lobbyState={gameState}
+        currentPlayerId={session?.player_id ?? null}
+        busy={busy}
+        error={error}
+        onCreateGame={handleCreateGame}
+        onJoinGame={handleJoinGame}
+        onStartGame={handleStartGame}
+        onLeaveLobby={handleLeaveGame}
+        onDismissError={() => setError(null)}
+      />
+    );
+  }
 
   return (
-    <main
-      style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        height: "100%",
-        backgroundColor: "var(--bg-canvas)",
-        color: "var(--text-primary)",
-        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-        fontSize: "13px",
-      }}
-    >
-      <section
-        style={{
-          border: "1px solid var(--border-subtle)",
-          backgroundColor: "var(--bg-surface)",
-          padding: "16px 20px",
-          borderRadius: "2px",
-        }}
-      >
-        <div style={{ color: "var(--text-primary)", marginBottom: "6px" }}>
-          Diplomacy — Phase 1 Bootstrap
+    <div className="workspace">
+      <header className="topbar">
+        <div className="topbar-left">
+          <span className="topbar-brand mono">DIPLOMACY</span>
+          <span className="topbar-sep" />
+          <span className="topbar-phase mono">
+            {formatPhase(displaySnapshot?.phase ?? gameState.phase)}
+          </span>
+          <span className="topbar-turn mono">
+            ZUG #{displaySnapshot?.turn_number ?? gameState.turn_number}
+          </span>
+          <span className="topbar-sep" />
+          <span className="topbar-powers mono">
+            {myPowers.map((pw) => (
+              <span key={pw} className="power-inline">
+                <span
+                  className="power-swatch"
+                  style={{ backgroundColor: POWER_COLORS[pw] }}
+                />
+                {POWER_SHORT[pw]}
+              </span>
+            ))}
+          </span>
         </div>
-        <div style={{ color: "var(--text-secondary)" }}>
-          Mapped locations: {locationCount} ({coastCount} special coasts)
+
+        <div className="topbar-right">
+          <span className="topbar-conn mono">
+            <span
+              className={`status-dot ${
+                wsStatus === "open"
+                  ? "is-ok"
+                  : wsStatus === "reconnecting" || wsStatus === "connecting"
+                    ? "is-warn"
+                    : "is-danger"
+              }`}
+            />
+            {wsStatusLabel(wsStatus)}
+          </span>
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={() => void handleManualSync()}
+            title="Synchronisieren"
+            aria-label="Synchronisieren"
+          >
+            <IconRefresh />
+          </button>
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={handleLeaveGame}
+            title="Spiel verlassen"
+            aria-label="Spiel verlassen"
+          >
+            <IconLogout />
+          </button>
         </div>
-      </section>
-    </main>
+      </header>
+
+      {error && (
+        <div className="workspace-error" role="alert">
+          <IconAlert />
+          <span className="mono">{error}</span>
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={() => setError(null)}
+            aria-label="Fehler schliessen"
+          >
+            <IconClose />
+          </button>
+        </div>
+      )}
+
+      {gameState.status === "COMPLETED" && (
+        <div className="workspace-banner mono">
+          <span>
+            {gameState.winner
+              ? `SPIEL BEENDET — SIEGER: ${POWER_LABELS[gameState.winner].toUpperCase()}`
+              : gameState.draw_powers.length > 0
+                ? `SPIEL BEENDET — UNENTSCHIEDEN: ${gameState.draw_powers.map((p) => POWER_SHORT[p]).join(", ")}`
+                : "SPIEL BEENDET"}
+          </span>
+        </div>
+      )}
+
+      <main className="workspace-main">
+        <div className="map-column">
+          <ReplayBar
+            turns={turns}
+            activeTurnNumber={replayTurnNumber}
+            livePhase={gameState.phase}
+            loading={replayLoading}
+            onSelectTurn={(t) => void handleSelectReplayTurn(t)}
+          />
+
+          {displaySnapshot && (
+            <DiplomacyMap
+              snapshot={displaySnapshot}
+              myPowers={myPowers}
+              builder={orderBuilder.builder}
+              selectedUnitLegal={orderBuilder.selectedUnitLegal}
+              highlights={orderBuilder.highlights}
+              draftOrders={orderBuilder.draftOrders}
+              replayOrders={replayTurn ? replayTurn.orders : null}
+              orderResults={
+                replayTurn ? replayTurn.results : gameState.last_phase_results
+              }
+              modeHint={orderBuilder.modeHint}
+              readOnly={isReplay || gameState.status !== "ACTIVE"}
+              onProvinceClick={orderBuilder.handleProvinceClick}
+              onActionHold={orderBuilder.startHold}
+              onActionMove={orderBuilder.startMoveMode}
+              onActionSupport={orderBuilder.startSupportMode}
+              onActionConvoy={orderBuilder.startConvoyMode}
+              onActionRetreat={orderBuilder.startRetreatMode}
+              onActionDisband={orderBuilder.startDisband}
+              onCloseMenu={orderBuilder.resetBuilder}
+              onPickSubChoice={orderBuilder.pickSubChoice}
+              onCancelSubPicker={orderBuilder.cancelSubPicker}
+            />
+          )}
+
+          {!isReplay && gameState.status === "ACTIVE" && (
+            <TemplateBar
+              myPowers={myPowers}
+              selectedPower={selectedPower}
+              onSelectPower={setSelectedPower}
+              presets={presets}
+              disabled={submitting}
+              onApplyPreset={orderBuilder.applyPreset}
+              onSubmitNotation={orderBuilder.commitOrder}
+            />
+          )}
+        </div>
+
+        <OrderPanel
+          snapshot={gameState}
+          myPlayerId={session.player_id}
+          myPowers={myPowers}
+          legalOrders={legalOrders}
+          draftOrders={orderBuilder.draftOrders}
+          dirtyPowers={orderBuilder.dirtyPowers}
+          uncommandedByPower={orderBuilder.uncommandedByPower}
+          replayTurn={replayTurn}
+          isReady={me?.is_ready ?? false}
+          submitting={submitting}
+          onEditUnit={orderBuilder.selectUnitForEdit}
+          onRemoveOrder={orderBuilder.removeOrderAt}
+          onClearPower={orderBuilder.clearPowerDraft}
+          onAddWaive={orderBuilder.addWaive}
+          onSavePowerOrders={handleSavePowerOrders}
+          onSaveAllOrders={async () => {
+            await handleSaveAllOrders();
+          }}
+          onToggleReady={handleToggleReady}
+        />
+      </main>
+    </div>
   );
 }

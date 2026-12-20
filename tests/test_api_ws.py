@@ -1,0 +1,699 @@
+"""Integration tests for REST API, WebSockets, SQLite repository, and Discord webhooks."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sqlite3
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from backend.api.discord import send_discord_notification, validate_webhook_url
+from backend.config import Settings
+from backend.db import database, models
+from backend.main import create_app
+
+
+def _make_app(tmp_path: Path, *, frontend_dist: Path | None = None) -> tuple[Any, Path]:
+    db_path = tmp_path / "test_diplomacy.db"
+    dist_dir = frontend_dist if frontend_dist is not None else (tmp_path / "no_dist")
+    cfg = Settings(
+        host="127.0.0.1",
+        port=8000,
+        db_path=db_path,
+        frontend_dist_dir=dist_dir,
+        discord_timeout_seconds=1.0,
+    )
+    return create_app(cfg), db_path
+
+
+def _auth_header(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _create_and_start_2p_game(
+    client: TestClient, *, webhook_url: str | None = None
+) -> dict[str, Any]:
+    create_payload: dict[str, Any] = {"host_name": "Alice", "player_count": 2}
+    if webhook_url is not None:
+        create_payload["discord_webhook_url"] = webhook_url
+    r_create = client.post("/api/games", json=create_payload)
+    assert r_create.status_code == 201, r_create.text
+    host = r_create.json()
+
+    r_join = client.post(
+        "/api/games/join",
+        json={"player_name": "Bob", "join_code": host["join_code"].lower()},
+    )
+    assert r_join.status_code == 200, r_join.text
+    guest = r_join.json()
+
+    r_start = client.post(
+        f"/api/games/{host['game_id']}/start",
+        headers=_auth_header(host["player_token"]),
+    )
+    assert r_start.status_code == 200, r_start.text
+    state = r_start.json()["state"]
+
+    host_player = next(p for p in state["players"] if p["id"] == host["player_id"])
+    guest_player = next(p for p in state["players"] if p["id"] == guest["player_id"])
+
+    return {
+        "game_id": host["game_id"],
+        "join_code": host["join_code"],
+        "host": host,
+        "guest": guest,
+        "host_powers": host_player["powers"],
+        "guest_powers": guest_player["powers"],
+        "state": state,
+    }
+
+
+def _pick_valid_move_order(legal_orders: dict[str, Any], power: str) -> str:
+    unit_orders = legal_orders[power]["units"]
+    for unit_info in unit_orders.values():
+        if unit_info["moves"]:
+            return unit_info["moves"][0]["order_str"]
+        if unit_info["hold"]:
+            return unit_info["hold"]
+    raise AssertionError(f"No legal order found for {power}")
+
+
+# ---------------------------------------------------------------------------
+# Lobby, Auth, Token Hashing & Start
+# ---------------------------------------------------------------------------
+
+
+def test_lobby_lifecycle_and_token_hashing(tmp_path: Path) -> None:
+    app, db_path = _make_app(tmp_path)
+    with TestClient(app) as client:
+        # Health check
+        assert client.get("/api/health").json() == {"status": "ok"}
+
+        # Invalid webhook URL rejected
+        r_bad_hook = client.post(
+            "/api/games",
+            json={
+                "host_name": "Alice",
+                "player_count": 2,
+                "discord_webhook_url": "file:///etc/passwd",
+            },
+        )
+        assert r_bad_hook.status_code == 400
+
+        # Empty host name rejected
+        assert (
+            client.post("/api/games", json={"host_name": "   ", "player_count": 2}).status_code
+            == 400
+        )
+
+        # Valid lobby creation
+        r_create = client.post("/api/games", json={"host_name": "Alice", "player_count": 2})
+        assert r_create.status_code == 201
+        created = r_create.json()
+        game_id = created["game_id"]
+        join_code = created["join_code"]
+        host_token = created["player_token"]
+        assert created["state"]["status"] == "LOBBY"
+
+        # Plaintext token must NEVER be stored in SQLite (only SHA-256 hash)
+        conn = sqlite3.connect(db_path)
+        try:
+            stored_hash = conn.execute(
+                "SELECT token_hash FROM players WHERE id = ?",
+                (created["player_id"],),
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        assert stored_hash != host_token
+        assert stored_hash == models.hash_token(host_token)
+        assert len(stored_hash) == 64
+
+        # Host cannot start before lobby is full
+        r_early_start = client.post(
+            f"/api/games/{game_id}/start",
+            headers=_auth_header(host_token),
+        )
+        assert r_early_start.status_code == 400
+
+        # Wrong join code -> 404
+        r_wrong_code = client.post(
+            "/api/games/join",
+            json={"player_name": "Bob", "join_code": "ZZZZZZ"},
+        )
+        assert r_wrong_code.status_code == 404
+
+        # Duplicate name -> 409
+        r_dup = client.post(
+            "/api/games/join",
+            json={"player_name": "Alice", "join_code": join_code},
+        )
+        assert r_dup.status_code == 409
+
+        # Valid join (case-insensitive join code)
+        r_join = client.post(
+            "/api/games/join",
+            json={"player_name": "Bob", "join_code": join_code.lower()},
+        )
+        assert r_join.status_code == 200
+        guest = r_join.json()
+
+        # Full lobby -> 409
+        r_full = client.post(
+            "/api/games/join",
+            json={"player_name": "Charlie", "join_code": join_code},
+        )
+        assert r_full.status_code == 409
+
+        # Non-host cannot start -> 403
+        r_non_host_start = client.post(
+            f"/api/games/{game_id}/start",
+            headers=_auth_header(guest["player_token"]),
+        )
+        assert r_non_host_start.status_code == 403
+
+        # Missing/invalid token -> 401
+        assert client.post(f"/api/games/{game_id}/start").status_code == 401
+        assert (
+            client.post(
+                f"/api/games/{game_id}/start",
+                headers=_auth_header("invalid-token"),
+            ).status_code
+            == 401
+        )
+
+        # Host starts game
+        r_start = client.post(
+            f"/api/games/{game_id}/start",
+            headers=_auth_header(host_token),
+        )
+        assert r_start.status_code == 200
+        state = r_start.json()["state"]
+        assert state["status"] == "ACTIVE"
+        assert state["phase"] == "S1901M"
+
+        # All 7 powers are either assigned (no overlap) or marked civil_disorder
+        assigned: list[str] = []
+        for p in state["players"]:
+            assert len(p["powers"]) >= 1
+            assigned.extend(p["powers"])
+        assert len(assigned) == len(set(assigned))
+        cd_powers = [pw for pw, flag in state["civil_disorder"].items() if flag]
+        assert set(assigned).isdisjoint(cd_powers)
+        assert len(assigned) + len(cd_powers) == 7
+
+        # Cannot start again -> 409
+        assert (
+            client.post(
+                f"/api/games/{game_id}/start",
+                headers=_auth_header(host_token),
+            ).status_code
+            == 409
+        )
+
+
+# ---------------------------------------------------------------------------
+# Legal Orders, Presets, Validation & Strict Order Privacy
+# ---------------------------------------------------------------------------
+
+
+def test_legal_orders_presets_validation_and_privacy(tmp_path: Path) -> None:
+    app, _ = _make_app(tmp_path)
+    with TestClient(app) as client:
+        game = _create_and_start_2p_game(client)
+        game_id = game["game_id"]
+        host_token = game["host"]["player_token"]
+        guest_token = game["guest"]["player_token"]
+        host_power = game["host_powers"][0]
+        guest_power = game["guest_powers"][0]
+
+        # Auth required for /sync and /legal-orders
+        assert client.get(f"/api/games/{game_id}/sync").status_code == 401
+        assert client.get(f"/api/games/{game_id}/legal-orders").status_code == 401
+
+        # X-Player-Token header works as well as Bearer
+        r_legal_host = client.get(
+            f"/api/games/{game_id}/legal-orders",
+            headers={"X-Player-Token": host_token},
+        )
+        assert r_legal_host.status_code == 200
+        host_legal = r_legal_host.json()
+        assert set(host_legal.keys()) == set(game["host_powers"])
+
+        # Presets endpoint returns validated templates for player's power
+        r_presets = client.get(
+            f"/api/games/{game_id}/presets",
+            params={"power": host_power.lower()},
+        )
+        assert r_presets.status_code == 200
+        presets = r_presets.json()["presets"]
+        assert len(presets) >= 1
+        assert all(p["power"] == host_power for p in presets)
+
+        # Guest cannot submit orders for host's power
+        secret_order = _pick_valid_move_order(host_legal, host_power)
+        r_forbid = client.post(
+            f"/api/games/{game_id}/orders",
+            headers=_auth_header(guest_token),
+            json={"power": host_power, "orders": [secret_order]},
+        )
+        assert r_forbid.status_code == 403
+
+        # Host submits 1 valid + 1 invalid order
+        r_submit = client.post(
+            f"/api/games/{game_id}/orders",
+            headers=_auth_header(host_token),
+            json={"power": host_power, "orders": [secret_order, "A ZZZ - YYY"], "ready": True},
+        )
+        assert r_submit.status_code == 200
+        body = r_submit.json()
+        assert body["accepted"] == [secret_order]
+        assert len(body["rejected"]) == 1
+        # ready=True must NOT take effect when orders were rejected
+        assert body["is_ready"] is False
+
+        # Host submits all-invalid batch -> previous valid order must remain preserved
+        r_bad_only = client.post(
+            f"/api/games/{game_id}/orders",
+            headers=_auth_header(host_token),
+            json={"power": host_power, "orders": ["NOT AN ORDER"]},
+        )
+        assert r_bad_only.status_code == 200
+        assert r_bad_only.json()["accepted"] == []
+        assert len(r_bad_only.json()["rejected"]) == 1
+
+        # Host sees own secret order in /sync
+        r_host_sync = client.get(
+            f"/api/games/{game_id}/sync",
+            headers=_auth_header(host_token),
+        )
+        assert r_host_sync.status_code == 200
+        assert secret_order in r_host_sync.json()["submitted_orders"][host_power]
+
+        # PRIVACY: Guest must NEVER see host's order in /sync, public state, or /turns
+        r_guest_sync = client.get(
+            f"/api/games/{game_id}/sync",
+            headers=_auth_header(guest_token),
+        )
+        assert r_guest_sync.status_code == 200
+        guest_sync_json = r_guest_sync.json()
+        assert host_power not in guest_sync_json["submitted_orders"]
+        assert secret_order not in str(guest_sync_json)
+
+        r_public = client.get(f"/api/games/{game_id}")
+        assert r_public.status_code == 200
+        assert secret_order not in str(r_public.json())
+
+        # Unresolved turn 0 must NOT be exposed in replay endpoints
+        assert client.get(f"/api/games/{game_id}/turns").json() == []
+        assert client.get(f"/api/games/{game_id}/turns/0").status_code == 404
+
+        # Guest submitting empty order list clears cleanly
+        r_clear = client.post(
+            f"/api/games/{game_id}/orders",
+            headers=_auth_header(guest_token),
+            json={"power": guest_power, "orders": []},
+        )
+        assert r_clear.status_code == 200
+        assert r_clear.json()["accepted"] == []
+        assert r_clear.json()["rejected"] == []
+
+
+# ---------------------------------------------------------------------------
+# Multi-WAIVE Slot Persistence (DB Level)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_multiple_waive_orders_without_slot_collision(tmp_path: Path) -> None:
+    db_path = tmp_path / "waive.db"
+    await database.init_db(db_path)
+
+    game, _, _ = await models.create_game_with_host(
+        db_path,
+        host_name="Alice",
+        player_count=2,
+        current_phase="W1901A",
+        state={"name": "W1901A"},
+    )
+    items = [
+        models.OrderWriteItem(order_slot="WAIVE:0", unit_loc=None, order_str="WAIVE"),
+        models.OrderWriteItem(order_slot="WAIVE:1", unit_loc=None, order_str="WAIVE"),
+        models.OrderWriteItem(order_slot="WAIVE:2", unit_loc=None, order_str="WAIVE"),
+    ]
+    saved = await models.replace_power_orders(
+        db_path,
+        game_id=game.id,
+        turn_number=2,
+        phase="W1901A",
+        power="FRANCE",
+        orders=items,
+    )
+    assert len(saved) == 3
+    assert [r.order_slot for r in saved] == ["WAIVE:0", "WAIVE:1", "WAIVE:2"]
+    assert all(r.order_str == "WAIVE" for r in saved)
+
+    orders_map = await models.get_submitted_orders_map(
+        db_path, game_id=game.id, turn_number=2, powers=["FRANCE"]
+    )
+    assert orders_map == {"FRANCE": ["WAIVE", "WAIVE", "WAIVE"]}
+
+
+# ---------------------------------------------------------------------------
+# WebSocket Events, Privacy & Phase Resolution / Replay
+# ---------------------------------------------------------------------------
+
+
+def test_websocket_events_privacy_and_replay(tmp_path: Path) -> None:
+    app, _ = _make_app(tmp_path)
+    with TestClient(app) as client:
+        # Create lobby and connect host WS BEFORE guest joins
+        r_create = client.post("/api/games", json={"host_name": "Alice", "player_count": 2})
+        host = r_create.json()
+        game_id = host["game_id"]
+
+        # Missing / invalid token rejected on WS
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(f"/ws/games/{game_id}"):
+                pass
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(f"/ws/games/{game_id}?token=bad"):
+                pass
+
+        with client.websocket_connect(
+            f"/ws/games/{game_id}?token={host['player_token']}"
+        ) as ws_host:
+            initial = ws_host.receive_json()
+            assert initial["type"] == "state_sync"
+            assert initial["state"]["status"] == "LOBBY"
+
+            # ping & invalid event handling
+            ws_host.send_json({"type": "ping"})
+            ws_host.send_json({"type": "unknown_garbage"})
+            err = ws_host.receive_json()
+            assert err["type"] == "error"
+
+            # Bob joins -> Alice receives player_joined
+            r_join = client.post(
+                "/api/games/join",
+                json={"player_name": "Bob", "join_code": host["join_code"]},
+            )
+            guest = r_join.json()
+            joined_evt = ws_host.receive_json()
+            assert joined_evt["type"] == "player_joined"
+            assert joined_evt["player"]["name"] == "Bob"
+
+            with client.websocket_connect(
+                f"/ws/games/{game_id}?token={guest['player_token']}"
+            ) as ws_guest:
+                guest_initial = ws_guest.receive_json()
+                assert guest_initial["type"] == "state_sync"
+
+                # Start game -> both receive individualized state_sync
+                r_start = client.post(
+                    f"/api/games/{game_id}/start",
+                    headers=_auth_header(host["player_token"]),
+                )
+                assert r_start.status_code == 200
+                host_sync = ws_host.receive_json()
+                guest_sync = ws_guest.receive_json()
+                assert host_sync["type"] == "state_sync"
+                assert guest_sync["type"] == "state_sync"
+                assert host_sync["state"]["status"] == "ACTIVE"
+                host_power = list(host_sync["legal_orders"].keys())[0]
+                secret_order = _pick_valid_move_order(host_sync["legal_orders"], host_power)
+
+                # Host submits secret order -> guest receives orders_updated WITHOUT order string
+                r_order = client.post(
+                    f"/api/games/{game_id}/orders",
+                    headers=_auth_header(host["player_token"]),
+                    json={"power": host_power, "orders": [secret_order]},
+                )
+                assert r_order.status_code == 200
+                assert r_order.json()["accepted"] == [secret_order]
+
+                host_upd = ws_host.receive_json()
+                guest_upd = ws_guest.receive_json()
+                assert host_upd["type"] == "orders_updated"
+                assert guest_upd == {
+                    "type": "orders_updated",
+                    "power": host_power,
+                    "order_count": 1,
+                    "is_ready": False,
+                }
+                assert secret_order not in str(guest_upd)
+
+                # request_sync does NOT leak Alice's order to Bob
+                ws_guest.send_json({"type": "request_sync"})
+                guest_resync = ws_guest.receive_json()
+                assert guest_resync["type"] == "state_sync"
+                assert secret_order not in str(guest_resync)
+
+                # Alice toggles ready
+                r_ready_a = client.post(
+                    f"/api/games/{game_id}/ready",
+                    headers=_auth_header(host["player_token"]),
+                )
+                assert r_ready_a.status_code == 200
+                assert r_ready_a.json()["is_ready"] is True
+                assert r_ready_a.json()["phase_resolved"] is False
+                assert ws_host.receive_json()["type"] == "player_ready_changed"
+                assert ws_guest.receive_json()["type"] == "player_ready_changed"
+
+                # Bob readies -> triggers phase resolution!
+                r_ready_b = client.post(
+                    f"/api/games/{game_id}/ready",
+                    headers=_auth_header(guest["player_token"]),
+                    json={"is_ready": True},
+                )
+                assert r_ready_b.status_code == 200
+                assert r_ready_b.json()["phase_resolved"] is True
+                assert r_ready_b.json()["is_ready"] is False
+                assert r_ready_b.json()["state"]["phase"] == "F1901M"
+                assert r_ready_b.json()["state"]["turn_number"] == 1
+
+                # Both receive player_ready_changed, phase_resolved, and fresh state_sync
+                assert ws_host.receive_json()["type"] == "player_ready_changed"
+                host_resolved = ws_host.receive_json()
+                assert host_resolved["type"] == "phase_resolved"
+                assert host_resolved["previous_phase"] == "S1901M"
+                assert host_resolved["new_phase"] == "F1901M"
+                assert host_resolved["turn_number"] == 1
+                host_next_sync = ws_host.receive_json()
+                assert host_next_sync["type"] == "state_sync"
+                assert host_next_sync["state"]["phase"] == "F1901M"
+
+                assert ws_guest.receive_json()["type"] == "player_ready_changed"
+                guest_resolved = ws_guest.receive_json()
+                assert guest_resolved["type"] == "phase_resolved"
+                assert ws_guest.receive_json()["type"] == "state_sync"
+
+        # Replay endpoints now expose turn 0 (with full resolved orders) but NOT turn 1
+        turns = client.get(f"/api/games/{game_id}/turns").json()
+        assert len(turns) == 1
+        assert turns[0]["turn_number"] == 0
+        assert turns[0]["phase"] == "S1901M"
+
+        r_replay = client.get(f"/api/games/{game_id}/turns/0")
+        assert r_replay.status_code == 200
+        replay = r_replay.json()
+        assert replay["phase"] == "S1901M"
+        assert replay["state_before"]["phase"] == "S1901M"
+        assert replay["state_after"]["phase"] == "F1901M"
+        assert secret_order in replay["orders"][host_power]
+
+        assert client.get(f"/api/games/{game_id}/turns/1").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Concurrent Ready Requests (Exactly-Once Phase Resolution)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_parallel_ready_requests_resolve_exactly_once(tmp_path: Path) -> None:
+    app, db_path = _make_app(tmp_path)
+    await database.init_db(db_path)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        r_create = await ac.post("/api/games", json={"host_name": "Alice", "player_count": 2})
+        host = r_create.json()
+        r_join = await ac.post(
+            "/api/games/join",
+            json={"player_name": "Bob", "join_code": host["join_code"]},
+        )
+        guest = r_join.json()
+        game_id = host["game_id"]
+
+        r_start = await ac.post(
+            f"/api/games/{game_id}/start",
+            headers=_auth_header(host["player_token"]),
+        )
+        assert r_start.status_code == 200
+
+        # Mark Alice ready first
+        r_a = await ac.post(
+            f"/api/games/{game_id}/ready",
+            headers=_auth_header(host["player_token"]),
+            json={"is_ready": True},
+        )
+        assert r_a.status_code == 200
+        assert r_a.json()["phase_resolved"] is False
+
+        # Fire 5 concurrent ready requests for Bob!
+        responses = await asyncio.gather(
+            *[
+                ac.post(
+                    f"/api/games/{game_id}/ready",
+                    headers=_auth_header(guest["player_token"]),
+                    json={"is_ready": True},
+                )
+                for _ in range(5)
+            ]
+        )
+        assert all(r.status_code == 200 for r in responses)
+        resolved_count = sum(1 for r in responses if r.json()["phase_resolved"])
+        assert resolved_count == 1
+
+        # Verify turn_number advanced exactly once (0 -> 1)
+        state = (await ac.get(f"/api/games/{game_id}")).json()
+        assert state["turn_number"] == 1
+        assert state["phase"] == "F1901M"
+
+        turns = (await ac.get(f"/api/games/{game_id}/turns")).json()
+        assert len(turns) == 1
+
+
+# ---------------------------------------------------------------------------
+# Discord Webhook Resilience & URL Validation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_discord_webhook_failure_never_blocks_resolution(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    secret_url = "https://discord.example.invalid/api/webhooks/123456/SUPER_SECRET_TOKEN"
+
+    # Unit check: invalid schemes rejected by validator, swallowed by sender
+    with pytest.raises(ValueError):
+        validate_webhook_url("ftp://example.com/hook")
+    with pytest.raises(ValueError):
+        validate_webhook_url("https://user:pass@example.com/hook")
+
+    assert await send_discord_notification("javascript:alert(1)", content="x") is False
+
+    # Timeout / ConnectError swallowed AND secret token never logged
+    with caplog.at_level(logging.WARNING, logger="backend.api.discord"):
+        with patch(
+            "backend.api.discord.httpx.AsyncClient.post",
+            new=AsyncMock(side_effect=httpx.ConnectError("unreachable")),
+        ):
+            ok = await send_discord_notification(secret_url, content="Phase resolved")
+    assert ok is False
+    assert "SUPER_SECRET_TOKEN" not in caplog.text
+
+    # Full API flow: failing webhook does not break phase resolution
+    app, db_path = _make_app(tmp_path)
+    await database.init_db(db_path)
+
+    async def _failing_webhook(url: str | None, *, content: str, timeout_seconds: float = 5.0) -> bool:
+        # Exercise the real sender against a failing AsyncClient mock without touching test client
+        with patch.object(
+            httpx.AsyncClient,
+            "post",
+            new=AsyncMock(side_effect=httpx.ReadTimeout("timeout")),
+        ):
+            return await send_discord_notification(
+                url, content=content, timeout_seconds=timeout_seconds
+            )
+
+    transport = httpx.ASGITransport(app=app)
+    with patch("backend.api.routes.send_discord_notification", new=_failing_webhook):
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            r_create = await ac.post(
+                "/api/games",
+                json={
+                    "host_name": "Alice",
+                    "player_count": 2,
+                    "discord_webhook_url": secret_url,
+                },
+            )
+            host = r_create.json()
+            r_join = await ac.post(
+                "/api/games/join",
+                json={"player_name": "Bob", "join_code": host["join_code"]},
+            )
+            guest = r_join.json()
+            game_id = host["game_id"]
+            assert (
+                await ac.post(
+                    f"/api/games/{game_id}/start",
+                    headers=_auth_header(host["player_token"]),
+                )
+            ).status_code == 200
+
+            await ac.post(
+                f"/api/games/{game_id}/ready",
+                headers=_auth_header(host["player_token"]),
+                json={"is_ready": True},
+            )
+            r_resolve = await ac.post(
+                f"/api/games/{game_id}/ready",
+                headers=_auth_header(guest["player_token"]),
+                json={"is_ready": True},
+            )
+            assert r_resolve.status_code == 200
+            assert r_resolve.json()["phase_resolved"] is True
+            assert r_resolve.json()["state"]["phase"] == "F1901M"
+
+            # Give scheduled Discord background task a chance to complete cleanly
+            await asyncio.sleep(0.05)
+
+
+# ---------------------------------------------------------------------------
+# SPA Static Serving & Path Traversal Protection
+# ---------------------------------------------------------------------------
+
+
+def test_spa_serving_and_path_traversal_protection(tmp_path: Path) -> None:
+    dist_dir = tmp_path / "dist"
+    assets_dir = dist_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>SPA_OK</body></html>", encoding="utf-8")
+    (assets_dir / "bundle.js").write_text("console.log('ok');", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("TOP_SECRET", encoding="utf-8")
+
+    app, _ = _make_app(tmp_path, frontend_dist=dist_dir)
+    with TestClient(app) as client:
+        r_root = client.get("/")
+        assert r_root.status_code == 200
+        assert "SPA_OK" in r_root.text
+
+        r_route = client.get("/game/some-uuid")
+        assert r_route.status_code == 200
+        assert "SPA_OK" in r_route.text
+
+        r_asset = client.get("/assets/bundle.js")
+        assert r_asset.status_code == 200
+        assert "console.log" in r_asset.text
+
+        r_api_404 = client.get("/api/does-not-exist")
+        assert r_api_404.status_code == 404
+
+        r_trav = client.get("/%2e%2e/secret.txt")
+        assert r_trav.status_code == 404
+        assert "TOP_SECRET" not in r_trav.text
+
+        from backend.main import _safe_resolve_under
+
+        assert _safe_resolve_under(dist_dir, "../secret.txt") is None
+        assert _safe_resolve_under(dist_dir, "assets/../../secret.txt") is None
+        assert _safe_resolve_under(dist_dir, "assets/bundle.js") == (assets_dir / "bundle.js").resolve()
