@@ -1,0 +1,51 @@
+:root {
+  /* UI Chrome — streng monochromatisch, matt */
+  --bg-canvas: #0D0F12;       /* Hintergrund / Karten-Viewport */
+  --bg-surface: #14171C;      /* Sidebars, Topbar, Panels */
+  --bg-elevated: #1B1F26;     /* Aktive Zeilen, Kontextmenue, Inputs */
+  --bg-hover: #232831;        /* Hover-Zustand fuer klickbare Zeilen/Buttons */
+
+  --border-subtle: #252A33;   /* 1px Trennlinien */
+  --border-strong: #3A4250;   /* Fokussierte Inputs, aktive Rahmen */
+
+  --text-primary: #E6E8EB;    /* Haupttext */
+  --text-secondary: #98A0AB;  /* Labels, Metadaten */
+  --text-muted: #5F6773;      /* Auto-Hold, deaktivierte Aktionen */
+
+  /* Funktionale Akzente (extrem sparsam einsetzen) */
+  --accent-primary: #E6E2D8;  /* Primaer-Button (mattes Pergament/Off-White) */
+  --accent-primary-fg: #0D0F12;
+  --status-warn: #C59B43;     /* Warnung / Unvollstaendig / Pending */
+  --status-danger: #B84A4A;   /* Fehler / Verdraengung / Abbruch */
+  --status-ok: #5B8C67;       /* Bereit / Gespeichert */
+
+  /* Karte (gedeckte historische Kartografie-Toene, nicht uebersaettigt) */
+  --map-sea: #131921;
+  --map-land-neutral: #22262C;
+  --map-border: #0B0D10;
+
+  /* 7 Grossmaechte (nur fuer Karte & kleine 8px-Indikatoren im Panel) */
+  --power-england: #3B608C;
+  --power-france: #5D8AA8;
+  --power-germany: #5C646D;
+  --power-italy: #4E7A5B;
+  --power-austria: #9E4747;
+  --power-russia: #7D5A82;
+  --power-turkey: #B38A3E;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
