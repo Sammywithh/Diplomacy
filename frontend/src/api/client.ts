@@ -202,6 +202,53 @@ export class DiplomacyApiClient {
     );
   }
 
+  async getSyncWithMeta(
+    gameId: string,
+    token: string
+  ): Promise<{ sync: WsStateSyncEvent; playerId: string | null }> {
+    const headers = new Headers();
+    if (token) {
+      headers.set("Authorization", `Bearer ${token}`);
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(
+        `${this.baseUrl}/games/${encodeURIComponent(gameId)}/sync`,
+        { method: "GET", headers }
+      );
+    } catch (err) {
+      throw new ApiError(
+        0,
+        err instanceof Error
+          ? `Netzwerkfehler: ${err.message}`
+          : "Netzwerkfehler beim Verbinden mit dem Server"
+      );
+    }
+
+    const contentType = response.headers.get("content-type") ?? "";
+    const isJson = contentType.includes("application/json");
+    const payload = isJson ? await response.json().catch(() => null) : null;
+
+    if (!response.ok) {
+      let message = `HTTP ${response.status}`;
+      if (payload && typeof payload === "object") {
+        const record = payload as Record<string, unknown>;
+        if (typeof record.detail === "string") {
+          message = record.detail;
+        } else if (typeof record.message === "string") {
+          message = record.message;
+        }
+      }
+      throw new ApiError(response.status, message, payload);
+    }
+
+    return {
+      sync: payload as WsStateSyncEvent,
+      playerId: response.headers.get("X-Player-Id"),
+    };
+  }
+
   getLegalOrders(
     gameId: string,
     token: string

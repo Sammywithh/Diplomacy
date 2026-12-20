@@ -157,7 +157,7 @@ export function phaseTypeLabel(phaseType: string): string {
     case "M":
       return "Bewegung";
     case "R":
-      return "Rueckzug";
+      return "Rückzug";
     case "A":
       return "Aufbau/Abbau";
     case "C":

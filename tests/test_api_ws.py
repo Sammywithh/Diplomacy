@@ -697,3 +697,51 @@ def test_spa_serving_and_path_traversal_protection(tmp_path: Path) -> None:
         assert _safe_resolve_under(dist_dir, "../secret.txt") is None
         assert _safe_resolve_under(dist_dir, "assets/../../secret.txt") is None
         assert _safe_resolve_under(dist_dir, "assets/bundle.js") == (assets_dir / "bundle.js").resolve()
+
+
+def test_sync_exposes_x_player_id_header(tmp_path: Path) -> None:
+    app, _ = _make_app(tmp_path)
+    with TestClient(app) as client:
+        r_create = client.post(
+            "/api/games",
+            json={"host_name": "Alice", "player_count": 2},
+        )
+        assert r_create.status_code == 201
+        host = r_create.json()
+        game_id = host["game_id"]
+
+        # LOBBY state
+        r_sync_lobby = client.get(
+            f"/api/games/{game_id}/sync",
+            headers=_auth_header(host["player_token"]),
+        )
+        assert r_sync_lobby.status_code == 200
+        assert r_sync_lobby.headers.get("X-Player-Id") == host["player_id"]
+
+        # Join guest and start -> ACTIVE state
+        r_join = client.post(
+            "/api/games/join",
+            json={"player_name": "Bob", "join_code": host["join_code"]},
+        )
+        assert r_join.status_code == 200
+        guest = r_join.json()
+
+        r_start = client.post(
+            f"/api/games/{game_id}/start",
+            headers=_auth_header(host["player_token"]),
+        )
+        assert r_start.status_code == 200
+
+        r_sync_host = client.get(
+            f"/api/games/{game_id}/sync",
+            headers=_auth_header(host["player_token"]),
+        )
+        assert r_sync_host.status_code == 200
+        assert r_sync_host.headers.get("X-Player-Id") == host["player_id"]
+
+        r_sync_guest = client.get(
+            f"/api/games/{game_id}/sync",
+            headers=_auth_header(guest["player_token"]),
+        )
+        assert r_sync_guest.status_code == 200
+        assert r_sync_guest.headers.get("X-Player-Id") == guest["player_id"]

@@ -184,7 +184,7 @@ export function OrderPanel({
                             ? `AUFBAU: +${adj.delta} (${draft.length}/${adj.delta})`
                             : adj.delta < 0
                               ? `ABBAU: ${adj.delta} (${draft.length}/${Math.abs(adj.delta)})`
-                              : "KEINE AENDERUNG"}
+                              : "KEINE ÄNDERUNG"}
                         </span>
                         {canWaive && !isCompleted && (
                           <button
@@ -221,7 +221,7 @@ export function OrderPanel({
                                     onClick={() =>
                                       onEditUnit(power, parsed.fromLoc!)
                                     }
-                                    title="Befehl aendern"
+                                    title="Befehl ändern"
                                     aria-label={`Befehl für ${parsed.fromLoc} ändern`}
                                   >
                                     <IconEdit />
@@ -251,7 +251,7 @@ export function OrderPanel({
                             {unit.unit_type} {unit.loc}{" "}
                             <span className="auto-tag">
                               {snapshot.phase_type === "R"
-                                ? "AUTO-AUFLOESEN"
+                                ? "AUTO-AUFLÖSEN"
                                 : "AUTO-HALTEN"}
                             </span>
                           </span>

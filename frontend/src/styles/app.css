@@ -291,6 +291,57 @@ button:disabled {
   border-right: 1px solid var(--border-subtle);
 }
 
+.lobby-rejoin {
+  border-top: 1px solid var(--border-subtle);
+  background-color: var(--bg-canvas);
+}
+
+.lobby-rejoin-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 20px;
+  background-color: transparent;
+  color: var(--text-secondary);
+  border: none;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.lobby-rejoin-toggle:hover {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.lobby-rejoin-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lobby-rejoin-chevron {
+  transition: transform 120ms ease-out;
+}
+
+.lobby-rejoin-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.lobby-rejoin-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: end;
+  gap: 10px;
+  padding: 4px 20px 16px;
+}
+
+.lobby-rejoin-submit {
+  height: 36px;
+}
+
 .section-title {
   margin: 0 0 2px;
   font-size: 11px;
@@ -454,6 +505,16 @@ button:disabled {
   gap: 8px;
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+.topbar-rejoin-btn {
+  border-color: var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.topbar-rejoin-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .workspace-error {

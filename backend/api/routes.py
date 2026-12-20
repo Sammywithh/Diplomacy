@@ -14,6 +14,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
     WebSocket,
     WebSocketDisconnect,
     status,
@@ -470,6 +471,7 @@ async def get_game_state(game_id: str, request: Request) -> GameStateSnapshot:
 async def get_private_sync(
     game_id: str,
     request: Request,
+    response: Response,
     token: str | None = Depends(_extract_http_token),
 ) -> WsStateSyncEvent:
     """Return private state sync containing only the authenticated player's orders."""
@@ -479,6 +481,7 @@ async def get_private_sync(
     sync_event = await _build_private_state_sync(db_path, game_id, player.id)
     if sync_event is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Spiel nicht gefunden.")
+    response.headers["X-Player-Id"] = player.id
     return sync_event
 
 

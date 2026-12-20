@@ -63,8 +63,8 @@ export function ActionMenu({
             className="action-menu-btn"
             disabled={!canRetreat}
             onClick={onRetreat}
-            title="Rueckzug"
-            aria-label="Rueckzug"
+            title="Rückzug"
+            aria-label="Rückzug"
           >
             <IconRetreat />
           </button>
@@ -73,8 +73,8 @@ export function ActionMenu({
             className="action-menu-btn action-menu-btn--danger"
             disabled={!canDisband}
             onClick={onDisband}
-            title="Aufloesen"
-            aria-label="Aufloesen"
+            title="Auflösen"
+            aria-label="Auflösen"
           >
             <IconDisband />
           </button>

@@ -30,8 +30,11 @@ COPY backend/ ./backend/
 COPY frontend/src/assets/map_mapping.json ./frontend/src/assets/map_mapping.json
 COPY --from=frontend-builder /build/frontend/dist ./frontend/dist
 
-RUN groupadd --system appuser && \
-    useradd --system --gid appuser --home-dir /app appuser && \
+ARG APP_UID=10001
+ARG APP_GID=10001
+
+RUN groupadd --system --gid "${APP_GID}" appuser && \
+    useradd --system --uid "${APP_UID}" --gid appuser --home-dir /app appuser && \
     mkdir -p /data && \
     chown -R appuser:appuser /app /data
 

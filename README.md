@@ -38,6 +38,13 @@ docker compose up -d --build
 
 Die SQLite-Datenbank wird im benannten Volume `diplomacy_data` unter `/data/diplomacy.db` abgelegt.
 
+Der Container läuft als Non-Root-Benutzer `appuser` (`UID 10001`, `GID 10001`). Benannte Docker-Volumes funktionieren ohne weitere Schritte. Bei Host-Bind-Mounts (z. B. `-v ./data:/data`) muss das Verzeichnis auf dem Host vorab für diese UID/GID schreibbar sein:
+
+```bash
+mkdir -p ./data
+sudo chown -R 10001:10001 ./data
+```
+
 ## Umgebungsvariablen
 
 | Variable | Default | Beschreibung |

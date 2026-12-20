@@ -211,3 +211,21 @@ export function IconHistory(props: IconProps) {
     </svg>
   );
 }
+
+export function IconLink(props: IconProps) {
+  return (
+    <svg {...baseProps(props)}>
+      <path d="M6.8 9.2l2.4-2.4" />
+      <path d="M5.5 6.5L4.1 7.9a2.5 2.5 0 0 0 3.5 3.5L9 10" />
+      <path d="M10.5 9.5l1.4-1.4a2.5 2.5 0 0 0-3.5-3.5L7 6" />
+    </svg>
+  );
+}
+
+export function IconChevronDown(props: IconProps) {
+  return (
+    <svg {...baseProps(props)}>
+      <path d="M4 6l4 4 4-4" />
+    </svg>
+  );
+}

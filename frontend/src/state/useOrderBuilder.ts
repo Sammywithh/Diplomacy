@@ -376,7 +376,7 @@ export function useOrderBuilder({
                   title: `Aufbau in ${clickedBase}`,
                   choices: matchingBuilds.map((b) => ({
                     label: b.coast
-                      ? `${b.unit_type} ${b.coast}`
+                      ? `Flotte (${b.loc})`
                       : b.unit_type === "A"
                         ? "Armee (A)"
                         : "Flotte (F)",
@@ -429,7 +429,7 @@ export function useOrderBuilder({
                 anchorLoc: clickedBase,
                 anchorSvgId: svgId,
                 power: builder.activePower!,
-                title: `Kueste waehlen (${clickedBase})`,
+                title: `Küste wählen (${clickedBase})`,
                 choices: matches.map((m) => ({
                   label: m.coast ?? m.dest,
                   sublabel: m.via_convoy ? "via Konvoi" : m.order_str,
@@ -468,7 +468,7 @@ export function useOrderBuilder({
               anchorLoc: clickedBase,
               anchorSvgId: svgId,
               power: builder.activePower!,
-              title: `Ziel waehlen (${clickedBase})`,
+              title: `Ziel wählen (${clickedBase})`,
               choices: matches.map((m) => ({
                 label: m.coast ?? m.dest,
                 sublabel: m.order_str,
@@ -536,7 +536,7 @@ export function useOrderBuilder({
               anchorLoc: clickedBase,
               anchorSvgId: svgId,
               power: builder.activePower!,
-              title: `Unterstuetzung Kueste (${clickedBase})`,
+              title: `Unterstützung Küste (${clickedBase})`,
               choices: moveOpts.map((m) => ({
                 label: m.coast ?? m.dest,
                 sublabel: m.order_str,
@@ -614,7 +614,7 @@ export function useOrderBuilder({
               anchorLoc: clickedBase,
               anchorSvgId: svgId,
               power: builder.activePower!,
-              title: `Rueckzug Kueste (${clickedBase})`,
+              title: `Rückzug Küste (${clickedBase})`,
               choices: retreats.map((r) => ({
                 label: r.coast ?? r.dest,
                 sublabel: r.order_str,
@@ -816,13 +816,13 @@ export function useOrderBuilder({
       case "MOVE":
         return `BEWEGEN: Ziel für ${builder.selectedUnitLoc} wählen`;
       case "SUPPORT_UNIT":
-        return `UNTERSTUETZEN (${builder.selectedUnitLoc}): 1. Klick auf Einheit`;
+        return `UNTERSTÜTZEN (${builder.selectedUnitLoc}): 1. Klick auf Einheit`;
       case "SUPPORT_DEST":
-        return `UNTERSTUETZEN (${builder.selectedUnitLoc} -> ${builder.supportFromLoc}): 2. Klick auf Ziel oder gleiche Einheit (Halten)`;
+        return `UNTERSTÜTZEN (${builder.selectedUnitLoc} -> ${builder.supportFromLoc}): 2. Klick auf Ziel oder gleiche Einheit (Halten)`;
       case "CONVOY_ARMY":
-        return `KONVOI (${builder.selectedUnitLoc}): Armee waehlen`;
+        return `KONVOI (${builder.selectedUnitLoc}): Armee wählen`;
       case "CONVOY_DEST":
-        return `KONVOI (${builder.selectedUnitLoc} -> ${builder.convoyArmyLoc}): Zielkueste waehlen`;
+        return `KONVOI (${builder.selectedUnitLoc} -> ${builder.convoyArmyLoc}): Zielküste wählen`;
       case "RETREAT":
         return `RÜCKZUG: Ziel für ${builder.selectedUnitLoc} wählen`;
       default:

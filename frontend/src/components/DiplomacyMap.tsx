@@ -499,29 +499,39 @@ export function DiplomacyMap({
     [viewportSize]
   );
 
-  // Flatten all units for overlay rendering
-  const allUnits = useMemo<UnitRef[]>(() => {
-    const list: UnitRef[] = [];
-    for (const [powerKey, units] of Object.entries(snapshot.units)) {
-      const power = powerKey as PowerName;
-      for (const u of units ?? []) {
-        list.push({ ...u, power });
-      }
-    }
-    return list;
-  }, [snapshot.units]);
-
-  const dislodgedBases = useMemo(() => {
+  // Identify dislodged units accurately by power + unit_type + base province
+  // so occupying attackers in the same province are NOT flagged as dislodged.
+  const dislodgedKeys = useMemo(() => {
     const set = new Set<string>();
-    for (const retreatsByUnit of Object.values(snapshot.retreats)) {
+    for (const [powerKey, retreatsByUnit] of Object.entries(snapshot.retreats)) {
+      const power = powerKey as PowerName;
       for (const unitStr of Object.keys(retreatsByUnit ?? {})) {
-        const parts = unitStr.trim().split(/\s+/);
-        const loc = parts.length >= 2 ? parts[1] : parts[0];
-        if (loc) set.add(baseLoc(loc));
+        const parts = unitStr.trim().toUpperCase().split(/\s+/);
+        if (parts.length >= 2) {
+          set.add(`${power}:${parts[0]}:${baseLoc(parts[1])}`);
+        }
       }
     }
     return set;
   }, [snapshot.retreats]);
+
+  // Flatten all units and render dislodged units on top in SVG z-order.
+  const allUnits = useMemo<UnitRef[]>(() => {
+    const normal: UnitRef[] = [];
+    const dislodged: UnitRef[] = [];
+    for (const [powerKey, units] of Object.entries(snapshot.units)) {
+      const power = powerKey as PowerName;
+      for (const u of units ?? []) {
+        const key = `${power}:${u.unit_type}:${baseLoc(u.loc)}`;
+        if (dislodgedKeys.has(key)) {
+          dislodged.push({ ...u, power });
+        } else {
+          normal.push({ ...u, power });
+        }
+      }
+    }
+    return [...normal, ...dislodged];
+  }, [dislodgedKeys, snapshot.units]);
 
   // Build order arrow overlay geometry (live drafts OR replay orders)
   const orderSource = replayOrders ?? draftOrders;
@@ -550,14 +560,26 @@ export function DiplomacyMap({
                 ? "var(--status-ok)"
                 : baseColor;
 
+        const isDislodgedOrder =
+          parsed.orderType === "RETREAT" ||
+          (parsed.orderType === "DISBAND" &&
+            snapshot.phase_type === "R" &&
+            parsed.unitType !== null &&
+            parsed.fromLoc !== null &&
+            dislodgedKeys.has(
+              `${power}:${parsed.unitType}:${baseLoc(parsed.fromLoc)}`
+            ));
+        const ox = isDislodgedOrder ? 14 : 0;
+        const oy = isDislodgedOrder ? -14 : 0;
+
         if (parsed.orderType === "MOVE" || parsed.orderType === "RETREAT") {
           const toPt = getPoint(parsed.toLoc);
           if (!toPt) continue;
           result.push({
             key: `${power}:${orderStr}`,
             orderType: parsed.orderType,
-            x1: fromPt.x,
-            y1: fromPt.y,
+            x1: fromPt.x + ox,
+            y1: fromPt.y + oy,
             x2: toPt.x,
             y2: toPt.y,
             color: strokeColor,
@@ -632,10 +654,10 @@ export function DiplomacyMap({
           result.push({
             key: `${power}:${orderStr}`,
             orderType: parsed.orderType,
-            x1: fromPt.x,
-            y1: fromPt.y,
-            x2: fromPt.x,
-            y2: fromPt.y,
+            x1: fromPt.x + ox,
+            y1: fromPt.y + oy,
+            x2: fromPt.x + ox,
+            y2: fromPt.y + oy,
             color: strokeColor,
             strokeWidth: 3,
             dashed: false,
@@ -647,7 +669,7 @@ export function DiplomacyMap({
       }
     }
     return result;
-  }, [getPoint, orderResults, orderSource, replayOrders]);
+  }, [dislodgedKeys, getPoint, orderResults, orderSource, replayOrders, snapshot.phase_type]);
 
   const showActionMenu =
     !readOnly &&
@@ -821,16 +843,7 @@ export function DiplomacyMap({
                 );
               }
               if (a.orderType === "DISBAND") {
-                return (
-                  <g
-                    key={a.key}
-                    transform={`translate(${a.x1}, ${a.y1})`}
-                    stroke="var(--status-danger)"
-                    strokeWidth={3.5}
-                  >
-                    <path d="M -11 -11 L 11 11 M 11 -11 L -11 11" />
-                  </g>
-                );
+                return null;
               }
 
               const dx = a.x2 - a.x1;
@@ -941,7 +954,9 @@ export function DiplomacyMap({
               const isSelected =
                 builder.selectedUnitLoc !== null &&
                 baseLoc(builder.selectedUnitLoc) === base;
-              const isDislodged = dislodgedBases.has(base);
+              const isDislodged = dislodgedKeys.has(
+                `${unit.power}:${unit.unit_type}:${base}`
+              );
               const canClick =
                 !readOnly &&
                 (highlights.selectableUnits.has(base) ||
@@ -1013,6 +1028,31 @@ export function DiplomacyMap({
                 </g>
               );
             })}
+          </g>
+
+          {/* Disband markers rendered above units so X is never occluded */}
+          <g className="overlay-disbands" pointerEvents="none">
+            {arrows
+              .filter((a) => a.orderType === "DISBAND")
+              .map((a) => (
+                <g
+                  key={a.key}
+                  transform={`translate(${a.x1}, ${a.y1})`}
+                  strokeLinecap="square"
+                >
+                  <path
+                    d="M -12 -12 L 12 12 M 12 -12 L -12 12"
+                    stroke="var(--bg-canvas)"
+                    strokeWidth={6}
+                    opacity={0.85}
+                  />
+                  <path
+                    d="M -12 -12 L 12 12 M 12 -12 L -12 12"
+                    stroke="var(--status-danger)"
+                    strokeWidth={3.5}
+                  />
+                </g>
+              ))}
           </g>
         </svg>
       </div>

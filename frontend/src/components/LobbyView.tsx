@@ -1,7 +1,15 @@
 import { useState, type FormEvent } from "react";
 import type { GameStateSnapshot } from "../types/contracts";
 import { POWER_COLORS, POWER_SHORT } from "../utils/mapData";
-import { IconAlert, IconCheck, IconClose, IconCopy, IconLogout } from "./Icons";
+import {
+  IconAlert,
+  IconCheck,
+  IconChevronDown,
+  IconClose,
+  IconCopy,
+  IconLink,
+  IconLogout,
+} from "./Icons";
 
 interface LobbyViewProps {
   lobbyState: GameStateSnapshot | null;
@@ -14,6 +22,7 @@ interface LobbyViewProps {
     discordWebhookUrl: string | null
   ) => Promise<void>;
   onJoinGame: (playerName: string, joinCode: string) => Promise<void>;
+  onRejoinWithToken: (gameId: string, playerToken: string) => Promise<void>;
   onStartGame: () => Promise<void>;
   onLeaveLobby: () => void;
   onDismissError: () => void;
@@ -26,6 +35,7 @@ export function LobbyView({
   error,
   onCreateGame,
   onJoinGame,
+  onRejoinWithToken,
   onStartGame,
   onLeaveLobby,
   onDismissError,
@@ -36,6 +46,38 @@ export function LobbyView({
   const [joinName, setJoinName] = useState("");
   const [joinCode, setJoinCode] = useState("");
   const [copied, setCopied] = useState(false);
+  const [rejoinOpen, setRejoinOpen] = useState(false);
+  const [rejoinGameId, setRejoinGameId] = useState("");
+  const [rejoinToken, setRejoinToken] = useState("");
+
+  const tryParseRejoinPaste = (value: string): boolean => {
+    const trimmed = value.trim();
+    const hashIdx = trimmed.indexOf("#rejoin=");
+    const payload = hashIdx >= 0 ? trimmed.slice(hashIdx + "#rejoin=".length) : trimmed;
+    const sep = payload.indexOf(":");
+    if (sep > 0 && sep < payload.length - 1) {
+      try {
+        const gid = decodeURIComponent(payload.slice(0, sep)).trim();
+        const tok = decodeURIComponent(payload.slice(sep + 1)).trim();
+        if (gid && tok && (hashIdx >= 0 || gid.includes("-"))) {
+          setRejoinGameId(gid);
+          setRejoinToken(tok);
+          return true;
+        }
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  const handleRejoinSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const gid = rejoinGameId.trim();
+    const tok = rejoinToken.trim();
+    if (!gid || !tok) return;
+    void onRejoinWithToken(gid, tok);
+  };
 
   const handleCreate = (e: FormEvent) => {
     e.preventDefault();
@@ -93,7 +135,7 @@ export function LobbyView({
                 type="button"
                 className="btn-icon"
                 onClick={onDismissError}
-                aria-label="Fehlermeldung schliessen"
+                aria-label="Fehlermeldung schließen"
               >
                 <IconClose />
               </button>
@@ -218,9 +260,9 @@ export function LobbyView({
               type="button"
               className="btn-icon"
               onClick={onDismissError}
-              aria-label="Fehlermeldung schliessen"
+              aria-label="Fehlermeldung schließen"
             >
-              ×
+              <IconClose />
             </button>
           </div>
         )}
@@ -320,6 +362,69 @@ export function LobbyView({
             </button>
           </form>
         </div>
+
+        <section className="lobby-rejoin">
+          <button
+            type="button"
+            className="lobby-rejoin-toggle mono"
+            aria-expanded={rejoinOpen}
+            onClick={() => setRejoinOpen((prev) => !prev)}
+          >
+            <span className="lobby-rejoin-toggle-label">
+              <IconLink />
+              <span>Mit Token wiederbeitreten</span>
+            </span>
+            <IconChevronDown
+              className={`lobby-rejoin-chevron ${rejoinOpen ? "is-open" : ""}`}
+            />
+          </button>
+
+          {rejoinOpen && (
+            <form className="lobby-rejoin-form" onSubmit={handleRejoinSubmit}>
+              <label className="field">
+                <span className="field-label mono">SPIEL-ID</span>
+                <input
+                  type="text"
+                  className="input-field mono"
+                  value={rejoinGameId}
+                  onChange={(e) => {
+                    if (!tryParseRejoinPaste(e.target.value)) {
+                      setRejoinGameId(e.target.value);
+                    }
+                  }}
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="UUID oder #rejoin=..."
+                />
+              </label>
+
+              <label className="field">
+                <span className="field-label mono">SPIELER-TOKEN</span>
+                <input
+                  type="text"
+                  className="input-field mono"
+                  value={rejoinToken}
+                  onChange={(e) => {
+                    if (!tryParseRejoinPaste(e.target.value)) {
+                      setRejoinToken(e.target.value);
+                    }
+                  }}
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="Token"
+                />
+              </label>
+
+              <button
+                type="submit"
+                className="btn-secondary mono lobby-rejoin-submit"
+                disabled={busy || !rejoinGameId.trim() || !rejoinToken.trim()}
+              >
+                {busy ? "Verbinde..." : "Wiederbeitreten"}
+              </button>
+            </form>
+          )}
+        </section>
       </div>
     </main>
   );

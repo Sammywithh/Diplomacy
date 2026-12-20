@@ -10,7 +10,14 @@ import {
   type WsConnectionStatus,
 } from "./api/client";
 import { DiplomacyMap } from "./components/DiplomacyMap";
-import { IconAlert, IconClose, IconLogout, IconRefresh } from "./components/Icons";
+import {
+  IconAlert,
+  IconCheck,
+  IconClose,
+  IconLink,
+  IconLogout,
+  IconRefresh,
+} from "./components/Icons";
 import { LobbyView } from "./components/LobbyView";
 import { OrderPanel } from "./components/OrderPanel";
 import { ReplayBar } from "./components/ReplayBar";
@@ -40,9 +47,70 @@ function wsStatusLabel(status: WsConnectionStatus): string {
   }
 }
 
+function parseRejoinHash(): { gameId: string; playerToken: string } | null {
+  try {
+    const hash = window.location.hash;
+    if (!hash.startsWith("#rejoin=")) return null;
+    const raw = hash.slice("#rejoin=".length);
+    const sep = raw.indexOf(":");
+    if (sep <= 0) return null;
+    const gameId = decodeURIComponent(raw.slice(0, sep)).trim();
+    const playerToken = decodeURIComponent(raw.slice(sep + 1)).trim();
+    if (!gameId || !playerToken) return null;
+    return { gameId, playerToken };
+  } catch {
+    return null;
+  }
+}
+
+function loadInitialSession(): StoredSession | null {
+  const fromHash = parseRejoinHash();
+  if (fromHash) {
+    const initial: StoredSession = {
+      game_id: fromHash.gameId,
+      join_code: "",
+      player_id: "",
+      player_token: fromHash.playerToken,
+      player_name: "",
+    };
+    saveSession(initial);
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${window.location.search}`
+    );
+    return initial;
+  }
+  return loadLastSession();
+}
+
+function resolvePlayerIdFromSync(
+  sync: { state: GameStateSnapshot; legal_orders: Partial<Record<PowerName, PowerLegalOrders>> },
+  headerPlayerId: string | null,
+  fallbackPlayerId: string
+): string {
+  if (headerPlayerId && headerPlayerId.trim()) {
+    return headerPlayerId.trim();
+  }
+  if (fallbackPlayerId && fallbackPlayerId.trim()) {
+    return fallbackPlayerId.trim();
+  }
+  if (sync.state.status !== "LOBBY") {
+    const legalPowerKeys = Object.keys(sync.legal_orders) as PowerName[];
+    if (legalPowerKeys.length > 0) {
+      const match = sync.state.players.find((p) =>
+        legalPowerKeys.every((pw) => p.powers.includes(pw)) &&
+        p.powers.length === legalPowerKeys.length
+      );
+      if (match) return match.id;
+    }
+  }
+  return "";
+}
+
 export function App() {
   const [session, setSession] = useState<StoredSession | null>(() =>
-    loadLastSession()
+    loadInitialSession()
   );
   const [gameState, setGameState] = useState<GameStateSnapshot | null>(null);
   const [legalOrders, setLegalOrders] = useState<
@@ -59,6 +127,7 @@ export function App() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedPower, setSelectedPower] = useState<PowerName | null>(null);
+  const [rejoinCopied, setRejoinCopied] = useState(false);
 
   const wsRef = useRef<DiplomacyWsClient | null>(null);
 
@@ -179,6 +248,32 @@ export function App() {
 
   // Restore session and open WebSocket connection.
   useEffect(() => {
+    const onHashChange = () => {
+      const fromHash = parseRejoinHash();
+      if (!fromHash) return;
+      const next: StoredSession = {
+        game_id: fromHash.gameId,
+        join_code: "",
+        player_id: "",
+        player_token: fromHash.playerToken,
+        player_name: "",
+      };
+      saveSession(next);
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}`
+      );
+      setReplayTurnNumber(null);
+      setReplayTurn(null);
+      setError(null);
+      setSession(next);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  useEffect(() => {
     if (!session) {
       if (wsRef.current) {
         wsRef.current.disconnect();
@@ -194,8 +289,36 @@ export function App() {
     const bootstrap = async () => {
       setBusy(true);
       try {
-        const sync = await apiClient.getSync(game_id, player_token);
+        const { sync, playerId } = await apiClient.getSyncWithMeta(
+          game_id,
+          player_token
+        );
         if (cancelled) return;
+        const resolvedPlayerId = resolvePlayerIdFromSync(
+          sync,
+          playerId,
+          session.player_id
+        );
+        const matchedPlayer = sync.state.players.find(
+          (p) => p.id === resolvedPlayerId
+        );
+        const nextJoinCode = sync.state.join_code || session.join_code;
+        const nextPlayerName = matchedPlayer?.name || session.player_name;
+        if (
+          resolvedPlayerId !== session.player_id ||
+          nextJoinCode !== session.join_code ||
+          nextPlayerName !== session.player_name
+        ) {
+          const updatedSession: StoredSession = {
+            game_id,
+            player_token,
+            player_id: resolvedPlayerId,
+            join_code: nextJoinCode,
+            player_name: nextPlayerName,
+          };
+          saveSession(updatedSession);
+          setSession(updatedSession);
+        }
         setGameState(sync.state);
         setLegalOrders(sync.legal_orders);
         syncFromServerRef.current(sync.submitted_orders);
@@ -206,7 +329,7 @@ export function App() {
           clearSession(game_id);
           setSession(null);
           setGameState(null);
-          setError("Gespeicherte Sitzung ist ungueltig oder abgelaufen.");
+          setError("Gespeicherte Sitzung ist ungültig oder abgelaufen.");
         } else {
           setError(
             err instanceof Error
@@ -287,6 +410,73 @@ export function App() {
       setError(err instanceof Error ? err.message : "Beitritt fehlgeschlagen.");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleRejoinWithToken = async (
+    gameId: string,
+    playerToken: string
+  ) => {
+    const trimmedGameId = gameId.trim();
+    const trimmedToken = playerToken.trim();
+    if (!trimmedGameId || !trimmedToken) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const { sync, playerId } = await apiClient.getSyncWithMeta(
+        trimmedGameId,
+        trimmedToken
+      );
+      const resolvedPlayerId = resolvePlayerIdFromSync(sync, playerId, "");
+      const matchedPlayer = sync.state.players.find(
+        (p) => p.id === resolvedPlayerId
+      );
+      const nextSession: StoredSession = {
+        game_id: trimmedGameId,
+        join_code: sync.state.join_code,
+        player_id: resolvedPlayerId,
+        player_token: trimmedToken,
+        player_name: matchedPlayer?.name ?? "",
+      };
+      saveSession(nextSession);
+      setGameState(sync.state);
+      setLegalOrders(sync.legal_orders);
+      syncFromServerRef.current(sync.submitted_orders);
+      setSession(nextSession);
+      void loadAuxData(trimmedGameId, trimmedToken, sync.state.status);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Wiederbeitritt mit Token fehlgeschlagen."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopyRejoinLink = async () => {
+    if (!session) return;
+    const url = `${window.location.origin}${window.location.pathname}#rejoin=${encodeURIComponent(session.game_id)}:${encodeURIComponent(session.player_token)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setRejoinCopied(true);
+      window.setTimeout(() => setRejoinCopied(false), 1500);
+    } catch {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = url;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textarea);
+        setRejoinCopied(true);
+        window.setTimeout(() => setRejoinCopied(false), 1500);
+      } catch {
+        setError("Rejoin-Link konnte nicht in die Zwischenablage kopiert werden.");
+      }
     }
   };
 
@@ -419,7 +609,7 @@ export function App() {
       setError(
         err instanceof Error
           ? err.message
-          : "Bereit-Status konnte nicht geaendert werden."
+          : "Bereit-Status konnte nicht geändert werden."
       );
     } finally {
       setSubmitting(false);
@@ -477,6 +667,7 @@ export function App() {
         error={error}
         onCreateGame={handleCreateGame}
         onJoinGame={handleJoinGame}
+        onRejoinWithToken={handleRejoinWithToken}
         onStartGame={handleStartGame}
         onLeaveLobby={handleLeaveGame}
         onDismissError={() => setError(null)}
@@ -525,6 +716,16 @@ export function App() {
           </span>
           <button
             type="button"
+            className="btn-secondary btn-compact mono topbar-rejoin-btn"
+            onClick={() => void handleCopyRejoinLink()}
+            title="Rejoin-Link kopieren"
+            aria-label="Rejoin-Link kopieren"
+          >
+            {rejoinCopied ? <IconCheck /> : <IconLink />}
+            <span>{rejoinCopied ? "Link kopiert" : "Rejoin-Link kopieren"}</span>
+          </button>
+          <button
+            type="button"
             className="btn-icon"
             onClick={() => void handleManualSync()}
             title="Synchronisieren"
@@ -552,7 +753,7 @@ export function App() {
             type="button"
             className="btn-icon"
             onClick={() => setError(null)}
-            aria-label="Fehler schliessen"
+            aria-label="Fehler schließen"
           >
             <IconClose />
           </button>

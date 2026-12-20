@@ -72,7 +72,7 @@ export function ReplayBar({
             const v = e.target.value;
             onSelectTurn(v === "LIVE" ? null : Number(v));
           }}
-          aria-label="Phase auswaehlen"
+          aria-label="Phase auswählen"
         >
           {sorted.map((t) => (
             <option key={t.turn_number} value={String(t.turn_number)}>
