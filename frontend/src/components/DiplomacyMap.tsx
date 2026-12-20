@@ -160,6 +160,7 @@ export function DiplomacyMap({
     originY: number;
     moved: boolean;
   } | null>(null);
+  const userTransformedRef = useRef(false);
 
   const [transform, setTransform] = useState({ x: 0, y: 0, scale: 1 });
   const [centers, setCenters] = useState<Record<string, Point>>({});
@@ -231,6 +232,7 @@ export function DiplomacyMap({
     if (!vp) return;
     const rect = vp.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
+    userTransformedRef.current = false;
     setViewportSize({ width: rect.width, height: rect.height });
     const scale = Math.min(rect.width / SVG_WIDTH, rect.height / SVG_HEIGHT);
     const x = (rect.width - SVG_WIDTH * scale) / 2;
@@ -240,14 +242,26 @@ export function DiplomacyMap({
 
   useEffect(() => {
     fitToViewport();
+    const rafId = window.requestAnimationFrame(fitToViewport);
     const vp = viewportRef.current;
-    if (!vp || typeof ResizeObserver === "undefined") return;
+    if (!vp || typeof ResizeObserver === "undefined") {
+      return () => window.cancelAnimationFrame(rafId);
+    }
     const ro = new ResizeObserver(() => {
       const rect = vp.getBoundingClientRect();
-      setViewportSize({ width: rect.width, height: rect.height });
+      if (rect.width <= 0 || rect.height <= 0) return;
+      setViewportSize((prev) => {
+        if (Math.abs(prev.width - rect.width) > 1 || Math.abs(prev.height - rect.height) > 1) {
+          fitToViewport();
+        }
+        return { width: rect.width, height: rect.height };
+      });
     });
     ro.observe(vp);
-    return () => ro.disconnect();
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, [fitToViewport]);
 
   // Compute province ownership / influence lookup
@@ -396,6 +410,7 @@ export function DiplomacyMap({
       drag.moved = true;
     }
     if (drag.moved) {
+      userTransformedRef.current = true;
       setTransform((prev) => ({
         ...prev,
         x: drag.originX + dx,
@@ -421,6 +436,7 @@ export function DiplomacyMap({
     const mouseX = e.clientX - rect.left;
     const mouseY = e.clientY - rect.top;
     const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    userTransformedRef.current = true;
 
     setTransform((prev) => {
       const nextScale = Math.min(
@@ -439,6 +455,7 @@ export function DiplomacyMap({
   const zoomBy = (factor: number) => {
     const cx = viewportSize.width / 2;
     const cy = viewportSize.height / 2;
+    userTransformedRef.current = true;
     setTransform((prev) => {
       const nextScale = Math.min(
         MAX_SCALE,
@@ -894,6 +911,9 @@ export function DiplomacyMap({
                   className="target-ring"
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
                     onProvinceClick(t.loc, t.svgId);
                   }}
                 >
@@ -936,7 +956,11 @@ export function DiplomacyMap({
                   key={`${unit.power}-${unit.unit_type}-${unit.loc}`}
                   transform={`translate(${pt.x + offset}, ${pt.y - offset})`}
                   className={`unit-marker ${canClick ? "is-clickable" : ""} ${isSelected ? "is-selected" : ""}`}
+                  data-unit-loc={unit.loc}
                   onPointerDown={(e) => {
+                    e.stopPropagation();
+                  }}
+                  onClick={(e) => {
                     e.stopPropagation();
                     if (!readOnly) {
                       onProvinceClick(unit.loc, unit.svg_id);
@@ -1049,8 +1073,8 @@ export function DiplomacyMap({
           type="button"
           className="btn-icon"
           onClick={() => zoomBy(1.25)}
-          title="Vergroessern"
-          aria-label="Vergroessern"
+          title="Vergrößern"
+          aria-label="Vergrößern"
         >
           <IconPlus />
         </button>
@@ -1067,8 +1091,8 @@ export function DiplomacyMap({
           type="button"
           className="btn-icon"
           onClick={fitToViewport}
-          title="Ansicht zuruecksetzen"
-          aria-label="Ansicht zuruecksetzen"
+          title="Ansicht zurücksetzen"
+          aria-label="Ansicht zurücksetzen"
         >
           <IconReset />
         </button>

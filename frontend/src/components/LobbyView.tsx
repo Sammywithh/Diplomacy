@@ -132,7 +132,7 @@ export function LobbyView({
                   <th className="mono">NAME</th>
                   <th className="mono">ROLLE</th>
                   <th className="mono">STATUS</th>
-                  <th className="mono">MAECHTE</th>
+                  <th className="mono">MÄCHTE</th>
                 </tr>
               </thead>
               <tbody>
@@ -183,7 +183,7 @@ export function LobbyView({
               {lobbyState.players.length < lobbyState.player_count
                 ? `Warte auf ${lobbyState.player_count - lobbyState.players.length} weitere Spieler`
                 : isHost
-                  ? "Alle Plaetze belegt"
+                  ? "Alle Plätze belegt"
                   : "Warte auf Host-Start"}
             </span>
             {isHost && (

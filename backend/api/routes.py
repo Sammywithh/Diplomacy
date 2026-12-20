@@ -30,7 +30,10 @@ from backend.engine.adjudicator import (
     new_game_state,
     normalize_power,
 )
-from backend.engine.player_modes import assign_powers_to_player_ids
+from backend.engine.player_modes import (
+    assign_powers_to_player_ids,
+    victory_centers_for_player_count,
+)
 from backend.engine.presets import get_all_presets
 from backend.schemas.contracts import (
     CreateGameRequest,
@@ -161,7 +164,10 @@ def _build_snapshot_from_records(
 ) -> GameStateSnapshot:
     connected_ids = ws_manager.connected_player_ids(game.id)
     player_infos = [_player_to_info(p, connected_ids) for p in players]
-    eng = engine or DiplomacyEngine.from_state(game.state)
+    eng = engine or DiplomacyEngine.from_state(
+        game.state,
+        victory_centers=victory_centers_for_player_count(game.player_count),
+    )
     return eng.to_snapshot(
         game_id=game.id,
         join_code=game.join_code,
@@ -187,7 +193,10 @@ async def _build_private_state_sync(
     if target is None:
         return None
 
-    engine = DiplomacyEngine.from_state(game.state)
+    engine = DiplomacyEngine.from_state(
+        game.state,
+        victory_centers=victory_centers_for_player_count(game.player_count),
+    )
     last_results = await _get_last_phase_results(db_path, game)
     snapshot = _build_snapshot_from_records(
         game, players, last_phase_results=last_results, engine=engine
@@ -238,7 +247,10 @@ async def _resolve_phase_locked(
     players: list[models.PlayerRecord],
 ) -> tuple[models.GameRecord, GameStateSnapshot, WsPhaseResolvedEvent]:
     """Adjudicate the current phase while the caller holds ``get_game_lock(game.id)``."""
-    engine = DiplomacyEngine.from_state(game.state)
+    engine = DiplomacyEngine.from_state(
+        game.state,
+        victory_centers=victory_centers_for_player_count(game.player_count),
+    )
     stored_orders = await models.get_submitted_orders_map(
         db_path, game_id=game.id, turn_number=game.turn_number
     )
@@ -362,7 +374,10 @@ async def create_game(payload: CreateGameRequest, request: Request) -> CreateGam
         ) from exc
 
     initial_state = new_game_state()
-    engine = DiplomacyEngine.from_state(initial_state)
+    engine = DiplomacyEngine.from_state(
+        initial_state,
+        victory_centers=victory_centers_for_player_count(payload.player_count),
+    )
 
     game, host, plain_token = await models.create_game_with_host(
         db_path,
@@ -479,7 +494,10 @@ async def get_player_legal_orders(
     player = await _require_player_auth(db_path, game_id, token)
     if game.status != "ACTIVE" or not player.powers:
         return {}
-    engine = DiplomacyEngine.from_state(game.state)
+    engine = DiplomacyEngine.from_state(
+        game.state,
+        victory_centers=victory_centers_for_player_count(game.player_count),
+    )
     return {power: engine.get_legal_orders(power) for power in player.powers}
 
 
@@ -516,7 +534,10 @@ async def start_game(
             )
 
         player_powers, cd_powers = assign_powers_to_player_ids([p.id for p in players])
-        engine = DiplomacyEngine.new_game(civil_disorder_powers=cd_powers)
+        engine = DiplomacyEngine.new_game(
+            civil_disorder_powers=cd_powers,
+            victory_centers=victory_centers_for_player_count(game.player_count),
+        )
         started_game = await models.commit_game_start(
             db_path,
             game_id=game.id,
@@ -566,7 +587,10 @@ async def submit_orders(
                 detail=f"Die Macht {payload.power} ist diesem Spieler nicht zugewiesen.",
             )
 
-        engine = DiplomacyEngine.from_state(game.state)
+        engine = DiplomacyEngine.from_state(
+            game.state,
+            victory_centers=victory_centers_for_player_count(game.player_count),
+        )
         accepted, rejected = engine.validate_orders(payload.power, payload.orders)
 
         should_replace_orders = bool(accepted) or not rejected
@@ -700,7 +724,10 @@ async def get_presets(
 ) -> PresetListResponse:
     db_path = _get_db_path(request)
     game = await _require_game(db_path, game_id)
-    engine = DiplomacyEngine.from_state(game.state)
+    engine = DiplomacyEngine.from_state(
+        game.state,
+        victory_centers=victory_centers_for_player_count(game.player_count),
+    )
     all_legal = engine.get_all_legal_orders()
 
     filter_power: PowerName | None = None
@@ -756,8 +783,9 @@ async def get_replay_turn(
     connected_ids = ws_manager.connected_player_ids(game.id)
     player_infos = [_player_to_info(p, connected_ids) for p in players]
 
-    before_engine = DiplomacyEngine.from_state(turn.state_before)
-    after_engine = DiplomacyEngine.from_state(turn.state_after)
+    vc = victory_centers_for_player_count(game.player_count)
+    before_engine = DiplomacyEngine.from_state(turn.state_before, victory_centers=vc)
+    after_engine = DiplomacyEngine.from_state(turn.state_after, victory_centers=vc)
 
     state_before = before_engine.to_snapshot(
         game_id=game.id,

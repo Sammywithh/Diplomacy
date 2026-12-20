@@ -87,8 +87,8 @@ export function ReplayBar({
           className="btn-icon"
           onClick={handleNext}
           disabled={!canNext || loading}
-          title="Naechste Phase"
-          aria-label="Naechste Phase"
+          title="Nächste Phase"
+          aria-label="Nächste Phase"
         >
           <IconChevronRight />
         </button>

@@ -30,13 +30,13 @@ export const POWER_COLORS: Record<PowerName, string> = {
 };
 
 export const POWER_LABELS: Record<PowerName, string> = {
-  AUSTRIA: "Oesterreich",
+  AUSTRIA: "Österreich",
   ENGLAND: "England",
   FRANCE: "Frankreich",
   GERMANY: "Deutschland",
   ITALY: "Italien",
   RUSSIA: "Russland",
-  TURKEY: "Tuerkei",
+  TURKEY: "Türkei",
 };
 
 export const POWER_SHORT: Record<PowerName, string> = {
@@ -172,7 +172,7 @@ export function formatPhase(phase: string): string {
   if (!match) return phase;
   const [, season, year, type] = match;
   const seasonName =
-    season === "S" ? "Fruehjahr" : season === "F" ? "Herbst" : "Winter";
+    season === "S" ? "Frühjahr" : season === "F" ? "Herbst" : "Winter";
   return `${seasonName} ${year} (${phaseTypeLabel(type)})`;
 }
 

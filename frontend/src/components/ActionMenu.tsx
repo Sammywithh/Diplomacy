@@ -49,7 +49,7 @@ export function ActionMenu({
       className="action-menu"
       style={{ left: `${x}px`, top: `${y}px` }}
       role="toolbar"
-      aria-label={`Befehle fuer ${unit.unit_type} ${unit.loc}`}
+      aria-label={`Befehle für ${unit.unit_type} ${unit.loc}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
       <span className="action-menu-loc mono">
@@ -106,8 +106,8 @@ export function ActionMenu({
             className="action-menu-btn"
             disabled={!canSupport}
             onClick={onSupport}
-            title="Unterstuetzen (2-Klick)"
-            aria-label="Unterstuetzen"
+            title="Unterstützen (2-Klick)"
+            aria-label="Unterstützen"
           >
             <IconSupport />
           </button>
@@ -128,8 +128,8 @@ export function ActionMenu({
         type="button"
         className="action-menu-btn action-menu-close"
         onClick={onClose}
-        title="Schliessen"
-        aria-label="Schliessen"
+        title="Schließen"
+        aria-label="Schließen"
       >
         <IconClose />
       </button>

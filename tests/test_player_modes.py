@@ -15,6 +15,7 @@ from backend.engine.player_modes import (
     assign_powers_to_player_ids,
     get_mode_config,
     list_mode_options,
+    victory_centers_for_player_count,
 )
 from backend.engine.presets import get_all_presets, get_presets_for_power
 
@@ -178,3 +179,78 @@ def test_all_s1901m_presets_are_valid_against_legal_orders() -> None:
             accepted, rejected = engine.validate_orders(power, preset.orders)
             assert rejected == [], f"Preset {preset.id} rejected: {rejected}"
             assert len(accepted) == len(preset.orders)
+
+
+def test_five_player_standard_puts_italy_and_germany_in_civil_disorder() -> None:
+    slots, cd_powers = assign_powers_for_players(5)
+    _assert_full_disjoint_partition(slots, cd_powers, 5)
+    assert cd_powers == ["ITALY", "GERMANY"]
+    assigned = {s[0] for s in slots}
+    assert assigned == {"AUSTRIA", "ENGLAND", "FRANCE", "RUSSIA", "TURKEY"}
+
+
+def test_victory_centers_by_player_count() -> None:
+    assert victory_centers_for_player_count(2) == 24
+    for count in (3, 4, 5, 6, 7):
+        assert victory_centers_for_player_count(count) == 18
+    with pytest.raises(ValueError):
+        victory_centers_for_player_count(1)
+    with pytest.raises(ValueError):
+        victory_centers_for_player_count(8)
+
+    for cfg in list_mode_options(2):
+        assert cfg.victory_centers == 24
+    for count in (3, 4, 5, 6, 7):
+        for cfg in list_mode_options(count):
+            assert cfg.victory_centers == 18
+
+
+def test_two_player_victory_threshold_is_24_centers() -> None:
+    """With victory_centers=24, reaching 18 centers does not win; 24 centers wins."""
+    sc_17 = [
+        "LON", "EDI", "LVP", "BRE", "PAR", "MAR", "SPA", "POR",
+        "BEL", "HOL", "DEN", "NWY", "SWE", "KIE", "BER", "MUN", "TUN",
+    ]
+    sc_23 = sc_17 + ["ROM", "NAP", "VEN", "TRI", "VIE", "BUD"]
+
+    # 1) 2-player game (threshold 24): growing from 17 -> 18 in Fall must NOT win.
+    eng_2p_18 = DiplomacyEngine.create_custom_position(
+        phase="F1905M",
+        units={"FRANCE": ["A PAR", "A GAS"], "AUSTRIA": ["A VIE"]},
+        centers={"FRANCE": sc_17, "AUSTRIA": ["VIE"]},
+        victory_centers=24,
+        clear_default_centers=True,
+    )
+    assert eng_2p_18.get_victory_centers() == 24
+    # Move into an unowned supply center (SER) to grow from 17 to 18.
+    eng_2p_18.set_units("FRANCE", ["A BUL"])
+    res_18 = eng_2p_18.adjudicate_phase({"FRANCE": ["A BUL - SER"]})
+    assert len(eng_2p_18.get_centers()["FRANCE"]) == 18
+    assert res_18.is_game_done is False
+    assert res_18.winner is None
+
+    # 2) Standard game (threshold 18): growing from 17 -> 18 in Fall MUST win.
+    eng_std_18 = DiplomacyEngine.create_custom_position(
+        phase="F1905M",
+        units={"FRANCE": ["A BUL"], "AUSTRIA": ["A VIE"]},
+        centers={"FRANCE": sc_17, "AUSTRIA": ["VIE"]},
+        victory_centers=18,
+        clear_default_centers=True,
+    )
+    res_std = eng_std_18.adjudicate_phase({"FRANCE": ["A BUL - SER"]})
+    assert len(eng_std_18.get_centers()["FRANCE"]) == 18
+    assert res_std.is_game_done is True
+    assert res_std.winner == "FRANCE"
+
+    # 3) 2-player game (threshold 24): growing from 23 -> 24 in Fall MUST win.
+    eng_2p_24 = DiplomacyEngine.create_custom_position(
+        phase="F1905M",
+        units={"FRANCE": ["A BUL"], "AUSTRIA": ["A SMY"]},
+        centers={"FRANCE": sc_23, "AUSTRIA": ["SMY"]},
+        victory_centers=24,
+        clear_default_centers=True,
+    )
+    res_24 = eng_2p_24.adjudicate_phase({"FRANCE": ["A BUL - SER"]})
+    assert len(eng_2p_24.get_centers()["FRANCE"]) == 24
+    assert res_24.is_game_done is True
+    assert res_24.winner == "FRANCE"

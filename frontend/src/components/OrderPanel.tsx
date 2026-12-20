@@ -83,7 +83,7 @@ export function OrderPanel({
           className={`panel-tab mono ${tab === "orders" ? "is-active" : ""}`}
           onClick={() => setTab("orders")}
         >
-          {isReplay ? "ZUEGE" : "BEFEHLE"}
+          {isReplay ? "ZÜGE" : "BEFEHLE"}
         </button>
         <button
           type="button"
@@ -222,7 +222,7 @@ export function OrderPanel({
                                       onEditUnit(power, parsed.fromLoc!)
                                     }
                                     title="Befehl aendern"
-                                    aria-label={`Befehl fuer ${parsed.fromLoc} aendern`}
+                                    aria-label={`Befehl für ${parsed.fromLoc} ändern`}
                                   >
                                     <IconEdit />
                                   </button>
@@ -261,8 +261,8 @@ export function OrderPanel({
                                 type="button"
                                 className="btn-icon"
                                 onClick={() => onEditUnit(power, unit.loc)}
-                                title={`Befehl fuer ${unit.unit_type} ${unit.loc} setzen`}
-                                aria-label={`Befehl fuer ${unit.unit_type} ${unit.loc} setzen`}
+                                title={`Befehl für ${unit.unit_type} ${unit.loc} setzen`}
+                                aria-label={`Befehl für ${unit.unit_type} ${unit.loc} setzen`}
                               >
                                 <IconEdit />
                               </button>
@@ -410,7 +410,7 @@ export function OrderPanel({
               disabled={submitting}
               onClick={() => void onSaveAllOrders()}
             >
-              Alle Entwuerfe speichern ({dirtyPowers.size})
+              Alle Entwürfe speichern ({dirtyPowers.size})
             </button>
           )}
           <button

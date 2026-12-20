@@ -639,8 +639,13 @@ button:disabled {
 .diplomacy-base-svg #foreground #Path-6-7,
 .diplomacy-base-svg #foreground #Path-5-5,
 .diplomacy-base-svg #foreground #use168 {
-  fill: var(--bg-canvas) !important;
-  stroke: var(--border-subtle) !important;
+  fill: var(--bg-elevated) !important;
+  stroke: var(--map-border) !important;
+  fill-opacity: 0.9 !important;
+}
+
+.diplomacy-base-svg #foreground #swiss {
+  stroke: var(--border-strong) !important;
 }
 
 .diplomacy-base-svg #foreground #Path-42,
@@ -654,13 +659,16 @@ button:disabled {
   pointer-events: none !important;
 }
 
-.diplomacy-base-svg #names text {
-  fill: var(--text-secondary) !important;
-  stroke: var(--bg-canvas) !important;
-  stroke-width: 2.6px !important;
+.diplomacy-base-svg #names text,
+.diplomacy-base-svg #names tspan {
+  fill: var(--text-primary) !important;
+  stroke: var(--map-border) !important;
+  stroke-width: 1.8px !important;
+  stroke-linejoin: round !important;
   paint-order: stroke fill !important;
   font-family: ui-sans-serif, system-ui, -apple-system, sans-serif !important;
-  opacity: 0.9;
+  font-weight: 600 !important;
+  opacity: 0.88;
 }
 
 .diplomacy-base-svg .map-province {
@@ -866,6 +874,8 @@ button:disabled {
   gap: 8px;
   min-width: 0;
   overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) var(--bg-surface);
 }
 
 .template-power-switch {
@@ -980,6 +990,25 @@ button:disabled {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) var(--bg-surface);
+}
+
+.panel-body::-webkit-scrollbar,
+.template-bar-presets::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.panel-body::-webkit-scrollbar-track,
+.template-bar-presets::-webkit-scrollbar-track {
+  background-color: var(--bg-surface);
+}
+
+.panel-body::-webkit-scrollbar-thumb,
+.template-bar-presets::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 2px;
 }
 
 .panel-section-list {

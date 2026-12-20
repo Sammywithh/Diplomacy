@@ -26,6 +26,10 @@ ALL_POWERS: tuple[PowerName, ...] = (
 _POWER_SET: frozenset[str] = frozenset(ALL_POWERS)
 
 
+DEFAULT_VICTORY_CENTERS: int = 18
+TWO_PLAYER_VICTORY_CENTERS: int = 24
+
+
 @dataclass(frozen=True)
 class PlayerModeConfig:
     """Definition of a power-sharing and Civil Disorder layout."""
@@ -36,6 +40,7 @@ class PlayerModeConfig:
     power_slots: tuple[tuple[PowerName, ...], ...]
     civil_disorder: tuple[PowerName, ...] = ()
     randomize_civil_disorder: bool = False
+    victory_centers: int = DEFAULT_VICTORY_CENTERS
 
 
 _MODE_CONFIGS: dict[int, tuple[PlayerModeConfig, ...]] = {
@@ -76,15 +81,15 @@ _MODE_CONFIGS: dict[int, tuple[PlayerModeConfig, ...]] = {
         PlayerModeConfig(
             player_count=5,
             option="standard",
-            description="5 players, 1 power each; Italy and Turkey in permanent Civil Disorder.",
+            description="5 players, 1 power each; Italy and Germany in permanent Civil Disorder.",
             power_slots=(
                 ("AUSTRIA",),
                 ("ENGLAND",),
                 ("FRANCE",),
-                ("GERMANY",),
                 ("RUSSIA",),
+                ("TURKEY",),
             ),
-            civil_disorder=("ITALY", "TURKEY"),
+            civil_disorder=("ITALY", "GERMANY"),
         ),
         PlayerModeConfig(
             player_count=5,
@@ -155,6 +160,7 @@ _MODE_CONFIGS: dict[int, tuple[PlayerModeConfig, ...]] = {
                 ("GERMANY", "ITALY", "TURKEY"),
             ),
             civil_disorder=("RUSSIA",),
+            victory_centers=TWO_PLAYER_VICTORY_CENTERS,
         ),
         PlayerModeConfig(
             player_count=2,
@@ -165,9 +171,17 @@ _MODE_CONFIGS: dict[int, tuple[PlayerModeConfig, ...]] = {
                 ("FRANCE", "ITALY", "RUSSIA", "TURKEY"),
             ),
             civil_disorder=(),
+            victory_centers=TWO_PLAYER_VICTORY_CENTERS,
         ),
     ),
 }
+
+
+def victory_centers_for_player_count(player_count: int) -> int:
+    """Return the required supply centers to win for ``player_count`` (24 for 2p, else 18)."""
+    if player_count not in _MODE_CONFIGS:
+        raise ValueError(f"player_count must be between 2 and 7, got {player_count!r}")
+    return TWO_PLAYER_VICTORY_CENTERS if player_count == 2 else DEFAULT_VICTORY_CENTERS
 
 
 def list_mode_options(player_count: int) -> list[PlayerModeConfig]:

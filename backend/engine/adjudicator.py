@@ -18,7 +18,7 @@ from backend.engine.legal_orders import (
     collect_valid_order_strings,
 )
 from backend.engine.map_mapping import engine_loc_to_svg_id, normalize_engine_loc
-from backend.engine.player_modes import ALL_POWERS
+from backend.engine.player_modes import ALL_POWERS, TWO_PLAYER_VICTORY_CENTERS
 from backend.schemas.contracts import (
     GameStateSnapshot,
     GameStatus,
@@ -261,15 +261,27 @@ class DiplomacyEngine:
         state_dict: dict[str, Any] | None = None,
         *,
         civil_disorder_powers: Iterable[str] | None = None,
+        victory_centers: int | None = None,
     ) -> None:
         self._game: Game = Game()
+        self._victory_centers: int = (
+            VICTORY_CENTERS if victory_centers is None else int(victory_centers)
+        )
         # Preserve submitted WAIVE orders per power during Adjustment phase because
         # ``diplomacy.Game.get_orders()`` intentionally omits WAIVE entries.
         self._tracked_waives: dict[PowerName, int] = {}
+        self._apply_victory_threshold()
         if state_dict is not None:
             self.load_state(state_dict)
         if civil_disorder_powers is not None:
             self.set_civil_disorder(civil_disorder_powers)
+
+    def _apply_victory_threshold(self) -> None:
+        self._game.victory = [self._victory_centers]
+        self._game.win = self._victory_centers
+
+    def get_victory_centers(self) -> int:
+        return self._victory_centers
 
     # ------------------------------------------------------------------
     # Constructors & Serialization
@@ -279,12 +291,21 @@ class DiplomacyEngine:
     def new_game(
         cls,
         civil_disorder_powers: Iterable[str] | None = None,
+        victory_centers: int | None = None,
     ) -> DiplomacyEngine:
-        return cls(civil_disorder_powers=civil_disorder_powers)
+        return cls(
+            civil_disorder_powers=civil_disorder_powers,
+            victory_centers=victory_centers,
+        )
 
     @classmethod
-    def from_state(cls, state_dict: dict[str, Any]) -> DiplomacyEngine:
-        return cls(state_dict=state_dict)
+    def from_state(
+        cls,
+        state_dict: dict[str, Any],
+        *,
+        victory_centers: int | None = None,
+    ) -> DiplomacyEngine:
+        return cls(state_dict=state_dict, victory_centers=victory_centers)
 
     @classmethod
     def create_custom_position(
@@ -296,11 +317,12 @@ class DiplomacyEngine:
         homes: Mapping[str, Iterable[str]] | None = None,
         retreats: Mapping[str, Mapping[str, Iterable[str]]] | None = None,
         civil_disorder: Iterable[str] | Mapping[str, bool] | None = None,
+        victory_centers: int | None = None,
         clear_default_units: bool = True,
         clear_default_centers: bool = False,
     ) -> DiplomacyEngine:
         """Create an arbitrary board position for tests/DATC without importing ``diplomacy``."""
-        engine = cls()
+        engine = cls(victory_centers=victory_centers)
         engine.set_phase(phase)
         if clear_default_units:
             engine.clear_units()
@@ -332,6 +354,7 @@ class DiplomacyEngine:
         """Load a serialized state dictionary into the underlying engine."""
         normalized = _normalize_state_dict(state_dict)
         self._game.set_state(normalized, clear_history=True)
+        self._apply_victory_threshold()
         self._tracked_waives.clear()
 
     # ------------------------------------------------------------------
@@ -470,7 +493,7 @@ class DiplomacyEngine:
         if self.is_game_done() and not outcome:
             # Fallback check if finished without explicit single-element outcome.
             centers = self.get_centers()
-            leaders = [p for p, cs in centers.items() if len(cs) >= VICTORY_CENTERS]
+            leaders = [p for p, cs in centers.items() if len(cs) >= self._victory_centers]
             if len(leaders) == 1:
                 return leaders[0]
         return None

@@ -814,7 +814,7 @@ export function useOrderBuilder({
   const modeHint = useMemo(() => {
     switch (builder.mode) {
       case "MOVE":
-        return `BEWEGEN: Ziel fuer ${builder.selectedUnitLoc} waehlen`;
+        return `BEWEGEN: Ziel für ${builder.selectedUnitLoc} wählen`;
       case "SUPPORT_UNIT":
         return `UNTERSTUETZEN (${builder.selectedUnitLoc}): 1. Klick auf Einheit`;
       case "SUPPORT_DEST":
@@ -824,7 +824,7 @@ export function useOrderBuilder({
       case "CONVOY_DEST":
         return `KONVOI (${builder.selectedUnitLoc} -> ${builder.convoyArmyLoc}): Zielkueste waehlen`;
       case "RETREAT":
-        return `RUECKZUG: Ziel fuer ${builder.selectedUnitLoc} waehlen`;
+        return `RÜCKZUG: Ziel für ${builder.selectedUnitLoc} wählen`;
       default:
         return null;
     }
