@@ -1,5 +1,7 @@
 # Diplomacy Web
 
+> **Hinweis zur Entstehung (Vibecoding):** Dieses Programm ist durch Vibecoding (KI-gestützte Entwicklung) entstanden. Die Codebasis wurde KI-generiert und anschließend strukturiert auditiert, gehärtet sowie per Unit-Tests und Live-Prüfungen getestet. Die Nutzung erfolgt dennoch auf eigene Verantwortung; vor dem Einsatz auf produktiven Systemen sollte der Code nach eigenem Ermessen geprüft werden.
+
 Self-hosted, rundenbasierte Multiplayer-Implementierung von *Diplomacy* (Edition 2000+) als Single-Process-Anwendung. FastAPI liefert REST-API, WebSockets und das gebaute React-Frontend (`frontend/dist`) über einen Prozess aus; persistiert wird in SQLite (WAL-Modus).
 
 ## Voraussetzungen
