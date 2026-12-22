@@ -16,11 +16,7 @@ interface LobbyViewProps {
   currentPlayerId: string | null;
   busy: boolean;
   error: string | null;
-  onCreateGame: (
-    hostName: string,
-    playerCount: number,
-    discordWebhookUrl: string | null
-  ) => Promise<void>;
+  onCreateGame: (hostName: string, playerCount: number) => Promise<void>;
   onJoinGame: (playerName: string, joinCode: string) => Promise<void>;
   onRejoinWithToken: (gameId: string, playerToken: string) => Promise<void>;
   onStartGame: () => Promise<void>;
@@ -42,7 +38,6 @@ export function LobbyView({
 }: LobbyViewProps) {
   const [hostName, setHostName] = useState("");
   const [playerCount, setPlayerCount] = useState(7);
-  const [webhookUrl, setWebhookUrl] = useState("");
   const [joinName, setJoinName] = useState("");
   const [joinCode, setJoinCode] = useState("");
   const [copied, setCopied] = useState(false);
@@ -83,8 +78,7 @@ export function LobbyView({
     e.preventDefault();
     const trimmed = hostName.trim();
     if (!trimmed) return;
-    const wh = webhookUrl.trim() ? webhookUrl.trim() : null;
-    void onCreateGame(trimmed, playerCount, wh);
+    void onCreateGame(trimmed, playerCount);
   };
 
   const handleJoin = (e: FormEvent) => {
@@ -298,19 +292,6 @@ export function LobbyView({
                   </option>
                 ))}
               </select>
-            </label>
-
-            <label className="field">
-              <span className="field-label mono">
-                DISCORD-WEBHOOK (OPTIONAL)
-              </span>
-              <input
-                type="url"
-                className="input-field mono"
-                value={webhookUrl}
-                onChange={(e) => setWebhookUrl(e.target.value)}
-                placeholder="https://discord.com/api/webhooks/..."
-              />
             </label>
 
             <button

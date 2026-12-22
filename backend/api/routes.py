@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
 
 from fastapi import (
     APIRouter,
@@ -21,7 +20,6 @@ from fastapi import (
 )
 from pydantic import BaseModel, ValidationError
 
-from backend.api.discord import send_discord_notification, validate_webhook_url
 from backend.api.ws import extract_ws_token, ws_manager
 from backend.config import Settings
 from backend.db import models
@@ -64,7 +62,6 @@ router = APIRouter(prefix="/api")
 
 _ws_client_event_adapter: TypeAdapter[WsClientEvent] = TypeAdapter(WsClientEvent)
 _game_locks: dict[str, asyncio.Lock] = {}
-_background_tasks: set[asyncio.Task[Any]] = set()
 
 
 def get_game_lock(request: Request, game_id: str) -> asyncio.Lock:
@@ -222,28 +219,8 @@ async def _build_private_state_sync(
     )
 
 
-def _schedule_discord_notification(
-    webhook_url: str | None,
-    *,
-    content: str,
-    timeout_seconds: float,
-) -> None:
-    if not webhook_url:
-        return
-    task = asyncio.create_task(
-        send_discord_notification(
-            webhook_url,
-            content=content,
-            timeout_seconds=timeout_seconds,
-        )
-    )
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
-
-
 async def _resolve_phase_locked(
     db_path: str,
-    settings: Settings,
     game: models.GameRecord,
     players: list[models.PlayerRecord],
 ) -> tuple[models.GameRecord, GameStateSnapshot, WsPhaseResolvedEvent]:
@@ -289,29 +266,6 @@ async def _resolve_phase_locked(
         results=result.results,
         state=snapshot,
     )
-
-    # Notify Discord asynchronously (never blocks or fails adjudication).
-    if updated_game.discord_webhook_url:
-        if result.winner:
-            msg = (
-                f"Diplomacy ({updated_game.join_code}): Phase {result.previous_phase} "
-                f"ausgewertet. Sieg für {result.winner}."
-            )
-        elif result.is_game_done:
-            msg = (
-                f"Diplomacy ({updated_game.join_code}): Phase {result.previous_phase} "
-                f"ausgewertet. Partie beendet ({result.new_phase})."
-            )
-        else:
-            msg = (
-                f"Diplomacy ({updated_game.join_code}): Phase {result.previous_phase} "
-                f"ausgewertet -> neue Phase {result.new_phase}."
-            )
-        _schedule_discord_notification(
-            updated_game.discord_webhook_url,
-            content=msg,
-            timeout_seconds=settings.discord_timeout_seconds,
-        )
 
     return updated_game, snapshot, resolved_event
 
@@ -366,14 +320,6 @@ async def create_game(payload: CreateGameRequest, request: Request) -> CreateGam
             detail="Spielername darf nicht leer sein.",
         )
 
-    try:
-        webhook_url = validate_webhook_url(payload.discord_webhook_url)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-
     initial_state = new_game_state()
     engine = DiplomacyEngine.from_state(
         initial_state,
@@ -386,7 +332,6 @@ async def create_game(payload: CreateGameRequest, request: Request) -> CreateGam
         player_count=payload.player_count,
         current_phase=engine.get_phase(),
         state=initial_state,
-        discord_webhook_url=webhook_url,
     )
     snapshot = _build_snapshot_from_records(game, [host], engine=engine)
     return CreateGameResponse(
@@ -566,7 +511,6 @@ async def submit_orders(
     token: str | None = Depends(_extract_http_token),
 ) -> SubmitOrdersResponse:
     db_path = _get_db_path(request)
-    settings = _get_settings(request)
     lock = get_game_lock(request, game_id)
 
     resolved_event: WsPhaseResolvedEvent | None = None
@@ -640,7 +584,7 @@ async def submit_orders(
 
         if desired_ready is True and players and all(p.is_ready for p in players):
             _, _, resolved_event = await _resolve_phase_locked(
-                db_path, settings, game, players
+                db_path, game, players
             )
 
     # Broadcasts happen after releasing the DB lock.
@@ -670,7 +614,6 @@ async def toggle_ready(
     token: str | None = Depends(_extract_http_token),
 ) -> ReadyResponse:
     db_path = _get_db_path(request)
-    settings = _get_settings(request)
     lock = get_game_lock(request, game_id)
 
     resolved_event: WsPhaseResolvedEvent | None = None
@@ -696,7 +639,7 @@ async def toggle_ready(
 
         if new_ready and players and all(p.is_ready for p in players):
             _, snapshot, resolved_event = await _resolve_phase_locked(
-                db_path, settings, game, players
+                db_path, game, players
             )
             final_ready = False
         else:

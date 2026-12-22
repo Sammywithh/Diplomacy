@@ -358,18 +358,13 @@ export function App() {
     };
   }, [handleWsEvent, loadAuxData, session]);
 
-  const handleCreateGame = async (
-    hostName: string,
-    playerCount: number,
-    discordWebhookUrl: string | null
-  ) => {
+  const handleCreateGame = async (hostName: string, playerCount: number) => {
     setBusy(true);
     setError(null);
     try {
       const res = await apiClient.createGame({
         host_name: hostName,
         player_count: playerCount,
-        discord_webhook_url: discordWebhookUrl,
       });
       const nextSession: StoredSession = {
         game_id: res.game_id,

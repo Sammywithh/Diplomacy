@@ -9,7 +9,7 @@ from pathlib import Path
 
 import aiosqlite
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -24,7 +24,6 @@ CREATE TABLE IF NOT EXISTS games (
     player_count INTEGER NOT NULL,
     current_phase TEXT NOT NULL,
     turn_number INTEGER NOT NULL DEFAULT 0,
-    discord_webhook_url TEXT,
     state_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -112,6 +111,10 @@ async def init_db(db_path: str | Path) -> None:
 
     async with connect_db(path_str) as conn:
         await conn.executescript(SCHEMA_SQL)
+        cursor = await conn.execute("PRAGMA table_info(games)")
+        columns = {row["name"] for row in await cursor.fetchall()}
+        if "discord_webhook_url" in columns:
+            await conn.execute("ALTER TABLE games DROP COLUMN discord_webhook_url")
         await conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
             (SCHEMA_VERSION, _utc_now_iso()),

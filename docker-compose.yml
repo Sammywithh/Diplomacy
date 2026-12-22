@@ -10,7 +10,6 @@ services:
       DIPLOMACY_PORT: "8000"
       DIPLOMACY_DB_PATH: "/data/diplomacy.db"
       DIPLOMACY_FRONTEND_DIST: "/app/frontend/dist"
-      DIPLOMACY_DISCORD_TIMEOUT: "${DIPLOMACY_DISCORD_TIMEOUT:-5.0}"
     volumes:
       - diplomacy_data:/data
     restart: unless-stopped

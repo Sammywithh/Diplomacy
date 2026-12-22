@@ -56,7 +56,6 @@ sudo chown -R 10001:10001 ./data
 | `DIPLOMACY_DB_PATH` | `diplomacy.db` (`/data/diplomacy.db` im Container) | Pfad zur SQLite-Datenbankdatei |
 | `DIPLOMACY_FRONTEND_DIST` | `frontend/dist` | Verzeichnis des gebauten Frontends |
 | `DIPLOMACY_CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Kommagetrennte erlaubte CORS-Origins |
-| `DIPLOMACY_DISCORD_TIMEOUT` | `5.0` | Timeout in Sekunden für optionale Discord-Webhooks |
 
 ## Tests & Build-Prüfung
 

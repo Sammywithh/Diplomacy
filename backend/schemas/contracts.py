@@ -186,7 +186,6 @@ class GameStateSnapshot(BaseModel):
 class CreateGameRequest(BaseModel):
     host_name: str
     player_count: int = Field(ge=2, le=7)
-    discord_webhook_url: str | None = None
 
 
 class CreateGameResponse(BaseModel):

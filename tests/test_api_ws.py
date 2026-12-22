@@ -1,22 +1,21 @@
-"""Integration tests for REST API, WebSockets, SQLite repository, and Discord webhooks."""
+"""Integration tests for REST API, WebSockets, and SQLite repository."""
 
 from __future__ import annotations
 
 import asyncio
-import logging
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from backend.api.discord import send_discord_notification, validate_webhook_url
 from backend.config import Settings
 from backend.db import database, models
+from backend.engine.adjudicator import new_game_state
 from backend.main import create_app
 
 
@@ -28,7 +27,6 @@ def _make_app(tmp_path: Path, *, frontend_dist: Path | None = None) -> tuple[Any
         port=8000,
         db_path=db_path,
         frontend_dist_dir=dist_dir,
-        discord_timeout_seconds=1.0,
     )
     return create_app(cfg), db_path
 
@@ -37,12 +35,8 @@ def _auth_header(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _create_and_start_2p_game(
-    client: TestClient, *, webhook_url: str | None = None
-) -> dict[str, Any]:
+def _create_and_start_2p_game(client: TestClient) -> dict[str, Any]:
     create_payload: dict[str, Any] = {"host_name": "Alice", "player_count": 2}
-    if webhook_url is not None:
-        create_payload["discord_webhook_url"] = webhook_url
     r_create = client.post("/api/games", json=create_payload)
     assert r_create.status_code == 201, r_create.text
     host = r_create.json()
@@ -95,17 +89,6 @@ def test_lobby_lifecycle_and_token_hashing(tmp_path: Path) -> None:
     with TestClient(app) as client:
         # Health check
         assert client.get("/api/health").json() == {"status": "ok"}
-
-        # Invalid webhook URL rejected
-        r_bad_hook = client.post(
-            "/api/games",
-            json={
-                "host_name": "Alice",
-                "player_count": 2,
-                "discord_webhook_url": "file:///etc/passwd",
-            },
-        )
-        assert r_bad_hook.status_code == 400
 
         # Empty host name rejected
         assert (
@@ -572,90 +555,101 @@ async def test_parallel_ready_requests_resolve_exactly_once(tmp_path: Path) -> N
 
 
 # ---------------------------------------------------------------------------
-# Discord Webhook Resilience & URL Validation
+# Schema Migration (v1 -> v2)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_discord_webhook_failure_never_blocks_resolution(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+async def test_init_db_migrates_legacy_discord_webhook_column_idempotently(
+    tmp_path: Path,
 ) -> None:
-    secret_url = "https://discord.example.invalid/api/webhooks/123456/SUPER_SECRET_TOKEN"
+    db_path = tmp_path / "legacy_v1.db"
+    game_id = "legacy-game-0001"
+    state_json = json.dumps(new_game_state())
 
-    # Unit check: invalid schemes rejected by validator, swallowed by sender
-    with pytest.raises(ValueError):
-        validate_webhook_url("ftp://example.com/hook")
-    with pytest.raises(ValueError):
-        validate_webhook_url("https://user:pass@example.com/hook")
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );
+            CREATE TABLE games (
+                id TEXT PRIMARY KEY,
+                join_code TEXT NOT NULL UNIQUE,
+                status TEXT NOT NULL,
+                player_count INTEGER NOT NULL,
+                current_phase TEXT NOT NULL,
+                turn_number INTEGER NOT NULL DEFAULT 0,
+                discord_webhook_url TEXT,
+                state_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+            (1, "2026-01-01T00:00:00+00:00"),
+        )
+        conn.execute(
+            """
+            INSERT INTO games (
+                id, join_code, status, player_count, current_phase,
+                turn_number, discord_webhook_url, state_json,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                game_id,
+                "LEG123",
+                "LOBBY",
+                7,
+                "S1901M",
+                0,
+                "https://discord.com/api/webhooks/1/abc",
+                state_json,
+                "2026-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
-    assert await send_discord_notification("javascript:alert(1)", content="x") is False
-
-    # Timeout / ConnectError swallowed AND secret token never logged
-    with caplog.at_level(logging.WARNING, logger="backend.api.discord"):
-        with patch(
-            "backend.api.discord.httpx.AsyncClient.post",
-            new=AsyncMock(side_effect=httpx.ConnectError("unreachable")),
-        ):
-            ok = await send_discord_notification(secret_url, content="Phase resolved")
-    assert ok is False
-    assert "SUPER_SECRET_TOKEN" not in caplog.text
-
-    # Full API flow: failing webhook does not break phase resolution
-    app, db_path = _make_app(tmp_path)
+    # First migration run
     await database.init_db(db_path)
 
-    async def _failing_webhook(url: str | None, *, content: str, timeout_seconds: float = 5.0) -> bool:
-        # Exercise the real sender against a failing AsyncClient mock without touching test client
-        with patch.object(
-            httpx.AsyncClient,
-            "post",
-            new=AsyncMock(side_effect=httpx.ReadTimeout("timeout")),
-        ):
-            return await send_discord_notification(
-                url, content=content, timeout_seconds=timeout_seconds
-            )
+    def _inspect_schema() -> tuple[set[str], set[int]]:
+        inspect_conn = sqlite3.connect(db_path)
+        try:
+            cols = {row[1] for row in inspect_conn.execute("PRAGMA table_info(games)")}
+            versions = {
+                row[0] for row in inspect_conn.execute("SELECT version FROM schema_migrations")
+            }
+            return cols, versions
+        finally:
+            inspect_conn.close()
 
-    transport = httpx.ASGITransport(app=app)
-    with patch("backend.api.routes.send_discord_notification", new=_failing_webhook):
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
-            r_create = await ac.post(
-                "/api/games",
-                json={
-                    "host_name": "Alice",
-                    "player_count": 2,
-                    "discord_webhook_url": secret_url,
-                },
-            )
-            host = r_create.json()
-            r_join = await ac.post(
-                "/api/games/join",
-                json={"player_name": "Bob", "join_code": host["join_code"]},
-            )
-            guest = r_join.json()
-            game_id = host["game_id"]
-            assert (
-                await ac.post(
-                    f"/api/games/{game_id}/start",
-                    headers=_auth_header(host["player_token"]),
-                )
-            ).status_code == 200
+    cols, versions = _inspect_schema()
+    assert "discord_webhook_url" not in cols
+    assert {1, 2}.issubset(versions)
 
-            await ac.post(
-                f"/api/games/{game_id}/ready",
-                headers=_auth_header(host["player_token"]),
-                json={"is_ready": True},
-            )
-            r_resolve = await ac.post(
-                f"/api/games/{game_id}/ready",
-                headers=_auth_header(guest["player_token"]),
-                json={"is_ready": True},
-            )
-            assert r_resolve.status_code == 200
-            assert r_resolve.json()["phase_resolved"] is True
-            assert r_resolve.json()["state"]["phase"] == "F1901M"
+    game = await models.get_game(db_path, game_id)
+    assert game is not None
+    assert game.join_code == "LEG123"
+    assert game.status == "LOBBY"
+    assert game.player_count == 7
+    assert game.current_phase == "S1901M"
+    assert game.turn_number == 0
 
-            # Give scheduled Discord background task a chance to complete cleanly
-            await asyncio.sleep(0.05)
+    # Second run must be idempotent
+    await database.init_db(db_path)
+    cols_after, versions_after = _inspect_schema()
+    assert "discord_webhook_url" not in cols_after
+    assert {1, 2}.issubset(versions_after)
+    assert await models.get_game(db_path, game_id) == game
 
 
 # ---------------------------------------------------------------------------

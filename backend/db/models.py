@@ -62,7 +62,6 @@ class GameRecord:
     player_count: int
     current_phase: str
     turn_number: int
-    discord_webhook_url: str | None
     state: dict[str, Any]
     created_at: str
     updated_at: str
@@ -124,7 +123,6 @@ def _row_to_game(row: aiosqlite.Row) -> GameRecord:
         player_count=int(row["player_count"]),
         current_phase=str(row["current_phase"]),
         turn_number=int(row["turn_number"]),
-        discord_webhook_url=row["discord_webhook_url"],
         state=json.loads(row["state_json"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
@@ -187,7 +185,6 @@ async def create_game_with_host(
     player_count: int,
     current_phase: str,
     state: dict[str, Any],
-    discord_webhook_url: str | None = None,
     join_code: str | None = None,
     game_id: str | None = None,
     host_player_id: str | None = None,
@@ -213,9 +210,9 @@ async def create_game_with_host(
                     """
                     INSERT INTO games (
                         id, join_code, status, player_count, current_phase,
-                        turn_number, discord_webhook_url, state_json,
+                        turn_number, state_json,
                         created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         gid,
@@ -224,7 +221,6 @@ async def create_game_with_host(
                         player_count,
                         current_phase,
                         0,
-                        discord_webhook_url,
                         state_json,
                         now,
                         now,
@@ -272,7 +268,6 @@ async def create_game(
     player_count: int,
     current_phase: str,
     state: dict[str, Any],
-    discord_webhook_url: str | None = None,
     join_code: str | None = None,
     status: GameStatus = "LOBBY",
     turn_number: int = 0,
@@ -291,9 +286,9 @@ async def create_game(
                     """
                     INSERT INTO games (
                         id, join_code, status, player_count, current_phase,
-                        turn_number, discord_webhook_url, state_json,
+                        turn_number, state_json,
                         created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         gid,
@@ -302,7 +297,6 @@ async def create_game(
                         player_count,
                         current_phase,
                         turn_number,
-                        discord_webhook_url,
                         state_json,
                         now,
                         now,

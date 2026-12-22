@@ -184,7 +184,6 @@ export interface GameStateSnapshot {
 export interface CreateGameRequest {
   host_name: string;
   player_count: number;
-  discord_webhook_url?: string | null;
 }
 
 export interface CreateGameResponse {

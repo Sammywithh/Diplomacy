@@ -2,7 +2,7 @@
 
 ## 1. Ziel & Scope
 Self-hosted, rundenbasiertes Multiplayer-Computerspiel nach den offiziellen *Diplomacy*-Regeln (Edition 2000+).
-- **Kommunikation:** Extern über Discord (kein In-Game-Chat). Optionaler Discord-Webhook pro Lobby für Phasen-Benachrichtigungen.
+- **Kommunikation:** Extern über Discord (kein In-Game-Chat).
 - **Deployment:** Single-Process-Anwendung. Läuft identisch lokal auf dem Rechner eines Spielers oder als Container/systemd-Service auf einem Server.
 - **UI-Stil:** Funktional, dunkel/monochromatisch, hoher Kontrast, keine Emoji-Überladung.
 
@@ -32,8 +32,7 @@ diplomacy/
 │   │   └── player_modes.py      # Offizielle 2- bis 7-Spieler-Zuweisungen & Civil Disorder
 │   ├── api/
 │   │   ├── routes.py            # REST-Endpunkte (Lobby, Join, Orders, Templates, Replay)
-│   │   ├── ws.py                # WebSocket Connection Manager pro Spiel
-│   │   └── discord.py           # Optionaler Webhook-Versand (async, non-blocking)
+│   │   └── ws.py                # WebSocket Connection Manager pro Spiel
 │   └── schemas/
 │       └── contracts.py         # Pydantic-Modelle (Single Source of Truth für API/WS)
 ├── frontend/
@@ -49,7 +48,7 @@ diplomacy/
 │   │   │   ├── ActionMenu.tsx   # Kontext-Icons: Hold, Move, Support, Convoy
 │   │   │   ├── OrderPanel.tsx   # Aktive Befehle, Auto-Hold-Status, Fertig-Toggle
 │   │   │   ├── TemplateBar.tsx  # Vorgefertigte Muster + Text-Notation-Eingabe
-│   │   │   ├── LobbyView.tsx    # Erstellung, Spieleranzahl, Join-Code, Discord-Webhook
+│   │   │   ├── LobbyView.tsx    # Erstellung, Spieleranzahl, Join-Code
 │   │   │   └── ReplayBar.tsx    # Phasen-Historie (Read-Only Zeitreise)
 │   │   └── state/useOrderBuilder.ts # Zustandsmaschine für 1-Klick- & 2-Klick-Befehle
 └── tests/
@@ -71,8 +70,8 @@ diplomacy/
 
 ## 4. Persistenzschema (SQLite WAL — `backend/db/database.py`)
 Alle Verbindungen nutzen `PRAGMA journal_mode = WAL`, `foreign_keys = ON`, `synchronous = NORMAL` und `busy_timeout = 5000`.
-- `schema_migrations (version, applied_at)`: Idempotente Schema-Versionierung (aktuell Version `1`).
-- `games (id, join_code UNIQUE, status, player_count, current_phase, turn_number, discord_webhook_url, state_json, created_at, updated_at)`: Aktueller Spielzustand und Lobby-Metadaten.
+- `schema_migrations (version, applied_at)`: Idempotente Schema-Versionierung (aktuell Version `2`).
+- `games (id, join_code UNIQUE, status, player_count, current_phase, turn_number, state_json, created_at, updated_at)`: Aktueller Spielzustand und Lobby-Metadaten.
 - `players (id, game_id FK, name, token_hash, powers_json, is_host, is_ready, joined_at, UNIQUE(game_id, name))`: Spielerzuweisung und Bereitschaftsstatus.
 - `turns (id, game_id FK, turn_number, phase, phase_type, state_before_json, state_after_json, orders_json, results_json, resolved_at, UNIQUE(game_id, turn_number))`: Phasen-Historie für Read-Only-Replay.
 - `orders (id, game_id FK, turn_number, phase, power, order_slot, unit_loc, order_str, is_auto_hold, updated_at, UNIQUE(game_id, turn_number, power, order_slot))`:
