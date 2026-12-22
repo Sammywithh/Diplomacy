@@ -605,7 +605,11 @@ class DiplomacyEngine:
     # Structured Legal Orders & Validation
     # ------------------------------------------------------------------
 
-    def get_legal_orders(self, power: str) -> PowerLegalOrders:
+    def get_legal_orders(
+        self,
+        power: str,
+        possible_orders: dict[str, list[str]] | None = None,
+    ) -> PowerLegalOrders:
         p = normalize_power(power)
         phase = self.get_phase()
         phase_type = self.get_phase_type()
@@ -613,7 +617,11 @@ class DiplomacyEngine:
         retreats = self.get_retreats()[p]
         builds = self.get_builds()
         orderable = self.get_orderable_locations(p)
-        possible = self.get_all_possible_orders()
+        possible = (
+            self.get_all_possible_orders()
+            if possible_orders is None
+            else possible_orders
+        )
         return build_power_legal_orders(
             power=p,
             phase=phase,
@@ -626,12 +634,17 @@ class DiplomacyEngine:
         )
 
     def get_all_legal_orders(self) -> dict[PowerName, PowerLegalOrders]:
-        return {p: self.get_legal_orders(p) for p in ALL_POWERS}
+        possible = self.get_all_possible_orders()
+        return {
+            p: self.get_legal_orders(p, possible_orders=possible)
+            for p in ALL_POWERS
+        }
 
     def validate_order(
         self,
         power: str,
         order_str: str,
+        _valid_set: set[str] | None = None,
     ) -> tuple[bool, str, str | None]:
         """Validate a single order string for ``power`` against legal orders.
 
@@ -654,8 +667,11 @@ class DiplomacyEngine:
         except ValueError as exc:
             return False, normalized, str(exc)
 
-        legal = self.get_legal_orders(p)
-        valid_set = collect_valid_order_strings(legal)
+        if _valid_set is None:
+            legal = self.get_legal_orders(p)
+            valid_set = collect_valid_order_strings(legal)
+        else:
+            valid_set = _valid_set
 
         if normalized in valid_set:
             return True, normalized, None
@@ -742,9 +758,15 @@ class DiplomacyEngine:
         seen_slots: set[str] = set()
         delta = self.get_builds()[p] if phase_type == "A" else 0
         max_adjust = abs(delta) if phase_type == "A" else 0
+        order_list = list(orders)
+        valid_set: set[str] = (
+            collect_valid_order_strings(self.get_legal_orders(p))
+            if order_list and phase_type != "C" and not self.get_civil_disorder()[p]
+            else set()
+        )
 
-        for raw in orders:
-            ok, norm, reason = self.validate_order(p, raw)
+        for raw in order_list:
+            ok, norm, reason = self.validate_order(p, raw, _valid_set=valid_set)
             if not ok:
                 rejected.append(OrderValidationError(order_str=norm or raw, reason=reason or "Illegal order."))
                 continue

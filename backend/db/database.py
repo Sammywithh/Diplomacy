@@ -89,12 +89,11 @@ def _utc_now_iso() -> str:
 
 @asynccontextmanager
 async def connect_db(db_path: str | Path) -> AsyncIterator[aiosqlite.Connection]:
-    """Open an async SQLite connection configured with WAL and safe pragmas."""
+    """Open an async SQLite connection configured with safe pragmas."""
     path_str = str(db_path)
     conn = await aiosqlite.connect(path_str)
     try:
         conn.row_factory = aiosqlite.Row
-        await conn.execute("PRAGMA journal_mode = WAL;")
         await conn.execute("PRAGMA foreign_keys = ON;")
         await conn.execute("PRAGMA synchronous = NORMAL;")
         await conn.execute("PRAGMA busy_timeout = 5000;")
@@ -110,6 +109,7 @@ async def init_db(db_path: str | Path) -> None:
         Path(path_str).parent.mkdir(parents=True, exist_ok=True)
 
     async with connect_db(path_str) as conn:
+        await conn.execute("PRAGMA journal_mode = WAL;")
         await conn.executescript(SCHEMA_SQL)
         cursor = await conn.execute("PRAGMA table_info(games)")
         columns = {row["name"] for row in await cursor.fetchall()}

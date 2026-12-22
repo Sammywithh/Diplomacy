@@ -11,10 +11,9 @@ DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
 
 
 def _parse_cors_origins(raw: str | None) -> tuple[str, ...]:
-    if not raw:
+    if raw is None:
         return DEFAULT_CORS_ORIGINS
-    origins = tuple(item.strip() for item in raw.split(",") if item.strip())
-    return origins or DEFAULT_CORS_ORIGINS
+    return tuple(item.strip() for item in raw.split(",") if item.strip())
 
 
 @dataclass(frozen=True)

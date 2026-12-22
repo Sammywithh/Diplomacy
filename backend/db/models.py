@@ -329,7 +329,7 @@ async def get_game_by_join_code(db_path: str | Path, join_code: str) -> GameReco
     normalized = join_code.strip().upper()
     async with connect_db(db_path) as conn:
         row = await (
-            await conn.execute("SELECT * FROM games WHERE UPPER(join_code) = ?", (normalized,))
+            await conn.execute("SELECT * FROM games WHERE join_code = ?", (normalized,))
         ).fetchone()
         return _row_to_game(row) if row is not None else None
 
@@ -829,9 +829,9 @@ async def commit_phase_resolution(
     new_phase: str,
     new_turn_number: int,
 ) -> tuple[GameRecord, TurnRecord]:
-    """Atomically persist turn history, advance game state, and reset player ready flags.
+    """Atomically persist turn history, advance game state, reset ready flags, and delete archived orders.
 
-    All three writes happen inside a single SQLite ``BEGIN IMMEDIATE`` transaction.
+    All four writes happen inside a single SQLite ``BEGIN IMMEDIATE`` transaction.
     """
     now = utc_now_iso()
     async with connect_db(db_path) as conn:
@@ -886,6 +886,10 @@ async def commit_phase_resolution(
             await conn.execute(
                 "UPDATE players SET is_ready = 0 WHERE game_id = ?",
                 (game_id,),
+            )
+            await conn.execute(
+                "DELETE FROM orders WHERE game_id = ? AND turn_number = ?",
+                (game_id, resolved_turn_number),
             )
             await conn.commit()
         except Exception:

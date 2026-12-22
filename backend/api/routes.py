@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 
 from fastapi import (
     APIRouter,
@@ -61,12 +62,14 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
 
 _ws_client_event_adapter: TypeAdapter[WsClientEvent] = TypeAdapter(WsClientEvent)
-_game_locks: dict[str, asyncio.Lock] = {}
+_game_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 def get_game_lock(request: Request, game_id: str) -> asyncio.Lock:
     """Return a per-game ``asyncio.Lock`` serializing phase transitions."""
-    locks: dict[str, asyncio.Lock] = getattr(request.app.state, "game_locks", None)  # type: ignore[assignment]
+    locks: weakref.WeakValueDictionary[str, asyncio.Lock] | None = getattr(
+        request.app.state, "game_locks", None
+    )
     if locks is None:
         locks = _game_locks
         request.app.state.game_locks = locks

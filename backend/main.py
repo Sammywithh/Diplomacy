@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+import weakref
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, WebSocket, status
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -42,16 +44,34 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Diplomacy Web", lifespan=lifespan)
     app.state.settings = cfg
-    app.state.game_locks = {}
-
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=list(cfg.cors_origins),
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-        expose_headers=["X-Player-Id"],
+    app.state.game_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+        weakref.WeakValueDictionary()
     )
+
+    if cfg.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(cfg.cors_origins),
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["X-Player-Id"],
+        )
+
+    @app.middleware("http")
+    async def add_security_headers(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'"
+        )
+        return response
 
     app.include_router(api_router)
 
@@ -77,10 +97,12 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
                 if candidate is None:
                     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
                 if candidate.is_file():
+                    if candidate == index_file:
+                        return FileResponse(candidate, headers={"Cache-Control": "no-cache"})
                     return FileResponse(candidate)
 
             if index_file.is_file():
-                return FileResponse(index_file)
+                return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Frontend build missing")
 
     return app

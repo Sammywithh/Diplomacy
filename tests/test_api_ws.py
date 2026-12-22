@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from backend.config import Settings
+from backend.config import DEFAULT_CORS_ORIGINS, Settings
 from backend.db import database, models
 from backend.engine.adjudicator import new_game_state
 from backend.main import create_app
@@ -739,3 +739,227 @@ def test_sync_exposes_x_player_id_header(tmp_path: Path) -> None:
         )
         assert r_sync_guest.status_code == 200
         assert r_sync_guest.headers.get("X-Player-Id") == guest["player_id"]
+
+
+# ---------------------------------------------------------------------------
+# Security Hardening: Input Limits, Headers, CORS & Order Cleanup
+# ---------------------------------------------------------------------------
+
+
+_EXPECTED_CSP = (
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'"
+)
+
+
+def _assert_security_headers(headers: Any) -> None:
+    assert headers.get("x-content-type-options") == "nosniff"
+    assert headers.get("x-frame-options") == "DENY"
+    assert headers.get("referrer-policy") == "no-referrer"
+    assert headers.get("content-security-policy") == _EXPECTED_CSP
+
+
+def test_pydantic_input_length_and_count_limits(tmp_path: Path) -> None:
+    app, _ = _make_app(tmp_path)
+    with TestClient(app) as client:
+        # host_name > 32 chars -> 422
+        assert (
+            client.post(
+                "/api/games", json={"host_name": "A" * 33, "player_count": 2}
+            ).status_code
+            == 422
+        )
+
+        # player_name > 32 chars -> 422
+        assert (
+            client.post(
+                "/api/games/join", json={"player_name": "B" * 33, "join_code": "ABCDEF"}
+            ).status_code
+            == 422
+        )
+
+        # join_code shorter than 4 or longer than 12 chars -> 422
+        assert (
+            client.post(
+                "/api/games/join", json={"player_name": "Bob", "join_code": "ABC"}
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/api/games/join", json={"player_name": "Bob", "join_code": "A" * 13}
+            ).status_code
+            == 422
+        )
+
+        game = _create_and_start_2p_game(client)
+        game_id = game["game_id"]
+        host_token = game["host"]["player_token"]
+        host_power = game["host_powers"][0]
+
+        # Single order string > 64 chars -> 422
+        assert (
+            client.post(
+                f"/api/games/{game_id}/orders",
+                headers=_auth_header(host_token),
+                json={"power": host_power, "orders": ["A" * 65]},
+            ).status_code
+            == 422
+        )
+
+        # More than 64 orders in SubmitOrdersRequest -> 422
+        assert (
+            client.post(
+                f"/api/games/{game_id}/orders",
+                headers=_auth_header(host_token),
+                json={"power": host_power, "orders": ["A PAR H"] * 65},
+            ).status_code
+            == 422
+        )
+
+
+def test_security_headers_and_spa_index_cache_control(tmp_path: Path) -> None:
+    dist_dir = tmp_path / "dist"
+    assets_dir = dist_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>SEC_SPA</body></html>", encoding="utf-8")
+    (assets_dir / "app.js").write_text("console.log('sec');", encoding="utf-8")
+
+    app, _ = _make_app(tmp_path, frontend_dist=dist_dir)
+    with TestClient(app) as client:
+        r_api = client.get("/api/health")
+        assert r_api.status_code == 200
+        _assert_security_headers(r_api.headers)
+
+        r_root = client.get("/")
+        assert r_root.status_code == 200
+        _assert_security_headers(r_root.headers)
+        assert r_root.headers.get("cache-control") == "no-cache"
+
+        r_index = client.get("/index.html")
+        assert r_index.status_code == 200
+        _assert_security_headers(r_index.headers)
+        assert r_index.headers.get("cache-control") == "no-cache"
+
+        r_fallback = client.get("/game/some-game-id")
+        assert r_fallback.status_code == 200
+        _assert_security_headers(r_fallback.headers)
+        assert r_fallback.headers.get("cache-control") == "no-cache"
+
+        r_asset = client.get("/assets/app.js")
+        assert r_asset.status_code == 200
+        _assert_security_headers(r_asset.headers)
+        assert r_asset.headers.get("cache-control") != "no-cache"
+
+
+def test_cors_disabled_when_env_empty_and_defaults_when_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Unset env var falls back to DEFAULT_CORS_ORIGINS
+    monkeypatch.delenv("DIPLOMACY_CORS_ORIGINS", raising=False)
+    monkeypatch.setenv("DIPLOMACY_DB_PATH", str(tmp_path / "default_cors.db"))
+    monkeypatch.setenv("DIPLOMACY_FRONTEND_DIST", str(tmp_path / "no_dist"))
+    default_cfg = Settings.from_env()
+    assert default_cfg.cors_origins == DEFAULT_CORS_ORIGINS
+
+    with TestClient(create_app(default_cfg)) as default_client:
+        r_default = default_client.get(
+            "/api/health", headers={"Origin": DEFAULT_CORS_ORIGINS[0]}
+        )
+        assert r_default.status_code == 200
+        assert r_default.headers.get("access-control-allow-origin") == DEFAULT_CORS_ORIGINS[0]
+
+    # Explicit empty env var disables CORSMiddleware
+    monkeypatch.setenv("DIPLOMACY_CORS_ORIGINS", "")
+    monkeypatch.setenv("DIPLOMACY_DB_PATH", str(tmp_path / "empty_cors.db"))
+    empty_cfg = Settings.from_env()
+    assert empty_cfg.cors_origins == ()
+
+    with TestClient(create_app(empty_cfg)) as empty_client:
+        r_get = empty_client.get(
+            "/api/health", headers={"Origin": DEFAULT_CORS_ORIGINS[0]}
+        )
+        assert r_get.status_code == 200
+        assert "access-control-allow-origin" not in r_get.headers
+        _assert_security_headers(r_get.headers)
+
+        r_preflight = empty_client.options(
+            "/api/health",
+            headers={
+                "Origin": DEFAULT_CORS_ORIGINS[0],
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert "access-control-allow-origin" not in r_preflight.headers
+
+
+@pytest.mark.asyncio
+async def test_commit_phase_resolution_cleans_resolved_turn_orders_only(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "orders_cleanup.db"
+    await database.init_db(db_path)
+
+    state_before = new_game_state()
+    state_after = {**state_before, "name": "F1901M"}
+    game, _, _ = await models.create_game_with_host(
+        db_path,
+        host_name="Alice",
+        player_count=2,
+        current_phase="S1901M",
+        state=state_before,
+    )
+
+    await models.replace_power_orders(
+        db_path,
+        game_id=game.id,
+        turn_number=0,
+        phase="S1901M",
+        power="FRANCE",
+        orders=[models.OrderWriteItem(order_slot="PAR", unit_loc="PAR", order_str="A PAR - BUR")],
+    )
+    # Seed a next-turn order row to verify cleanup only targets resolved_turn_number.
+    await models.replace_power_orders(
+        db_path,
+        game_id=game.id,
+        turn_number=1,
+        phase="F1901M",
+        power="FRANCE",
+        orders=[models.OrderWriteItem(order_slot="BUR", unit_loc="BUR", order_str="A BUR H")],
+    )
+
+    _, archived_turn = await models.commit_phase_resolution(
+        db_path,
+        game_id=game.id,
+        resolved_turn_number=0,
+        resolved_phase="S1901M",
+        resolved_phase_type="M",
+        state_before=state_before,
+        state_after=state_after,
+        resolved_orders={"FRANCE": ["A PAR - BUR"]},
+        results={"FRANCE": ["A PAR - BUR: ok"]},
+        new_status="ACTIVE",
+        new_phase="F1901M",
+        new_turn_number=1,
+    )
+
+    assert archived_turn.orders == {"FRANCE": ["A PAR - BUR"]}
+    stored_turn = await models.get_turn(db_path, game.id, 0)
+    assert stored_turn is not None
+    assert stored_turn.orders == {"FRANCE": ["A PAR - BUR"]}
+
+    conn = sqlite3.connect(db_path)
+    try:
+        turn0_count = conn.execute(
+            "SELECT COUNT(*) FROM orders WHERE game_id = ? AND turn_number = 0",
+            (game.id,),
+        ).fetchone()[0]
+        turn1_rows = conn.execute(
+            "SELECT order_str FROM orders WHERE game_id = ? AND turn_number = 1",
+            (game.id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    assert turn0_count == 0
+    assert [row[0] for row in turn1_rows] == ["A BUR H"]

@@ -184,7 +184,7 @@ class GameStateSnapshot(BaseModel):
 
 
 class CreateGameRequest(BaseModel):
-    host_name: str
+    host_name: str = Field(min_length=1, max_length=32)
     player_count: int = Field(ge=2, le=7)
 
 
@@ -197,8 +197,8 @@ class CreateGameResponse(BaseModel):
 
 
 class JoinGameRequest(BaseModel):
-    player_name: str
-    join_code: str
+    player_name: str = Field(min_length=1, max_length=32)
+    join_code: str = Field(min_length=4, max_length=12)
 
 
 class JoinGameResponse(BaseModel):
@@ -230,7 +230,7 @@ class OrderValidationError(BaseModel):
 
 class SubmitOrdersRequest(BaseModel):
     power: PowerName
-    orders: list[str]
+    orders: list[Annotated[str, Field(max_length=64)]] = Field(max_length=64)
     ready: bool | None = None
 
 
