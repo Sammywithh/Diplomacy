@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from backend.api import routes as api_routes
+from backend.api.ws import MAX_CONNECTIONS_PER_PLAYER, ws_manager
 from backend.config import DEFAULT_CORS_ORIGINS, Settings
 from backend.db import database, models
 from backend.engine.adjudicator import new_game_state
@@ -353,7 +356,10 @@ async def test_multiple_waive_orders_without_slot_collision(tmp_path: Path) -> N
 # ---------------------------------------------------------------------------
 
 
-def test_websocket_events_privacy_and_replay(tmp_path: Path) -> None:
+def test_websocket_events_privacy_and_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api_routes, "WS_AUTH_TIMEOUT_SECONDS", 0.15)
     app, _ = _make_app(tmp_path)
     with TestClient(app) as client:
         # Create lobby and connect host WS BEFORE guest joins
@@ -361,17 +367,19 @@ def test_websocket_events_privacy_and_replay(tmp_path: Path) -> None:
         host = r_create.json()
         game_id = host["game_id"]
 
-        # Missing / invalid token rejected on WS
-        with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(f"/ws/games/{game_id}"):
-                pass
-        with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(f"/ws/games/{game_id}?token=bad"):
-                pass
+        # Missing auth frame / invalid token rejected on WS with 1008
+        with client.websocket_connect(f"/ws/games/{game_id}") as ws_no_auth:
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                ws_no_auth.receive_json()
+            assert exc_info.value.code == 1008
+        with client.websocket_connect(f"/ws/games/{game_id}") as ws_bad:
+            ws_bad.send_json({"type": "auth", "token": "bad"})
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                ws_bad.receive_json()
+            assert exc_info.value.code == 1008
 
-        with client.websocket_connect(
-            f"/ws/games/{game_id}?token={host['player_token']}"
-        ) as ws_host:
+        with client.websocket_connect(f"/ws/games/{game_id}") as ws_host:
+            ws_host.send_json({"type": "auth", "token": host["player_token"]})
             initial = ws_host.receive_json()
             assert initial["type"] == "state_sync"
             assert initial["state"]["status"] == "LOBBY"
@@ -392,9 +400,8 @@ def test_websocket_events_privacy_and_replay(tmp_path: Path) -> None:
             assert joined_evt["type"] == "player_joined"
             assert joined_evt["player"]["name"] == "Bob"
 
-            with client.websocket_connect(
-                f"/ws/games/{game_id}?token={guest['player_token']}"
-            ) as ws_guest:
+            with client.websocket_connect(f"/ws/games/{game_id}") as ws_guest:
+                ws_guest.send_json({"type": "auth", "token": guest["player_token"]})
                 guest_initial = ws_guest.receive_json()
                 assert guest_initial["type"] == "state_sync"
 
@@ -492,6 +499,118 @@ def test_websocket_events_privacy_and_replay(tmp_path: Path) -> None:
         assert secret_order in replay["orders"][host_power]
 
         assert client.get(f"/api/games/{game_id}/turns/1").status_code == 404
+
+
+def test_ws_rejects_query_token_without_auth_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api_routes, "WS_AUTH_TIMEOUT_SECONDS", 0.15)
+    app, _ = _make_app(tmp_path)
+    with TestClient(app) as client:
+        r_create = client.post("/api/games", json={"host_name": "Alice", "player_count": 2})
+        assert r_create.status_code == 201
+        host = r_create.json()
+        game_id = host["game_id"]
+
+        # Valid token in query string MUST be ignored; without auth frame server closes with 1008.
+        with client.websocket_connect(
+            f"/ws/games/{game_id}?token={host['player_token']}"
+        ) as ws:
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                ws.receive_json()
+            assert exc_info.value.code == 1008
+
+
+def test_ws_first_message_auth_and_header_fallback(tmp_path: Path) -> None:
+    app, _ = _make_app(tmp_path)
+    with TestClient(app) as client:
+        r_create = client.post("/api/games", json={"host_name": "Alice", "player_count": 2})
+        assert r_create.status_code == 201
+        host = r_create.json()
+        game_id = host["game_id"]
+        host_token = host["player_token"]
+
+        # 1. Valid first-message auth succeeds and receives state_sync immediately.
+        with client.websocket_connect(f"/ws/games/{game_id}") as ws_first:
+            ws_first.send_json({"type": "auth", "token": host_token})
+            initial = ws_first.receive_json()
+            assert initial["type"] == "state_sync"
+            assert initial["state"]["game_id"] == game_id
+
+            # request_sync throttling: second request within 1.0s is ignored.
+            ws_first.send_json({"type": "request_sync"})
+            ws_first.send_json({"type": "request_sync"})
+            ws_first.send_json({"type": "unknown_marker"})
+            assert ws_first.receive_json()["type"] == "state_sync"
+            assert ws_first.receive_json()["type"] == "error"
+
+        # 2. Header auth (Bearer) continues to work without an auth frame.
+        with client.websocket_connect(
+            f"/ws/games/{game_id}",
+            headers=_auth_header(host_token),
+        ) as ws_header:
+            initial_hdr = ws_header.receive_json()
+            assert initial_hdr["type"] == "state_sync"
+            assert initial_hdr["state"]["game_id"] == game_id
+
+        # 3. Wrong first event -> closed with 1008.
+        with client.websocket_connect(f"/ws/games/{game_id}") as ws_wrong_evt:
+            ws_wrong_evt.send_json({"type": "ping"})
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                ws_wrong_evt.receive_json()
+            assert exc_info.value.code == 1008
+
+        # 4. Well-formed but invalid token -> closed with 1008.
+        with client.websocket_connect(f"/ws/games/{game_id}") as ws_invalid_tok:
+            ws_invalid_tok.send_json({"type": "auth", "token": "x" * 32})
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                ws_invalid_tok.receive_json()
+            assert exc_info.value.code == 1008
+
+        # 5. Too-short token fails WsAuthEvent validation -> closed with 1008.
+        with client.websocket_connect(f"/ws/games/{game_id}") as ws_short_tok:
+            ws_short_tok.send_json({"type": "auth", "token": "short"})
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                ws_short_tok.receive_json()
+            assert exc_info.value.code == 1008
+
+
+def test_ws_connection_limit_evicts_oldest_socket(tmp_path: Path) -> None:
+    app, _ = _make_app(tmp_path)
+    with TestClient(app) as client:
+        r_create = client.post("/api/games", json={"host_name": "Alice", "player_count": 2})
+        assert r_create.status_code == 201
+        host = r_create.json()
+        game_id = host["game_id"]
+        host_token = host["player_token"]
+
+        with ExitStack() as stack:
+            sockets = []
+            for _ in range(MAX_CONNECTIONS_PER_PLAYER + 1):
+                ws = stack.enter_context(client.websocket_connect(f"/ws/games/{game_id}"))
+                ws.send_json({"type": "auth", "token": host_token})
+                initial = ws.receive_json()
+                assert initial["type"] == "state_sync"
+                sockets.append(ws)
+
+            # Exactly MAX_CONNECTIONS_PER_PLAYER sockets remain registered.
+            assert len(ws_manager._games.get(game_id, ())) == MAX_CONNECTIONS_PER_PLAYER
+
+            # Oldest socket must be closed with 1008.
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                sockets[0].receive_json()
+            assert exc_info.value.code == 1008
+
+            # Newer sockets stay active and receive broadcasts.
+            r_join = client.post(
+                "/api/games/join",
+                json={"player_name": "Bob", "join_code": host["join_code"]},
+            )
+            assert r_join.status_code == 200
+            for ws in sockets[1:]:
+                evt = ws.receive_json()
+                assert evt["type"] == "player_joined"
+                assert evt["player"]["name"] == "Bob"
 
 
 # ---------------------------------------------------------------------------

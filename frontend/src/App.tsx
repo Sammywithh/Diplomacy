@@ -130,6 +130,8 @@ export function App() {
   const [rejoinCopied, setRejoinCopied] = useState(false);
 
   const wsRef = useRef<DiplomacyWsClient | null>(null);
+  const sessionRef = useRef<StoredSession | null>(session);
+  sessionRef.current = session;
 
   const me = useMemo(
     () => gameState?.players.find((p) => p.id === session?.player_id) ?? null,
@@ -181,14 +183,20 @@ export function App() {
   const handleWsEvent = useCallback(
     (event: WsServerEvent) => {
       switch (event.type) {
-        case "state_sync":
+        case "state_sync": {
           setGameState(event.state);
           setLegalOrders(event.legal_orders);
           syncFromServerRef.current(event.submitted_orders);
-          if (session) {
-            void loadAuxData(session.game_id, session.player_token, event.state.status);
+          const currentSession = sessionRef.current;
+          if (currentSession) {
+            void loadAuxData(
+              currentSession.game_id,
+              currentSession.player_token,
+              event.state.status
+            );
           }
           break;
+        }
         case "player_joined":
           setGameState((prev) => {
             if (!prev) return prev;
@@ -227,23 +235,26 @@ export function App() {
             };
           });
           break;
-        case "phase_resolved":
+        case "phase_resolved": {
           setGameState(event.state);
           setReplayTurnNumber(null);
           setReplayTurn(null);
-          if (wsRef.current) {
-            wsRef.current.requestSync();
-          }
-          if (session) {
-            void loadAuxData(session.game_id, session.player_token, event.state.status);
+          const currentSession = sessionRef.current;
+          if (currentSession) {
+            void loadAuxData(
+              currentSession.game_id,
+              currentSession.player_token,
+              event.state.status
+            );
           }
           break;
+        }
         case "error":
           setError(`${event.code}: ${event.message}`);
           break;
       }
     },
-    [loadAuxData, session]
+    [loadAuxData]
   );
 
   // Restore session and open WebSocket connection.
@@ -273,8 +284,11 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
+  const sessionGameId = session?.game_id ?? null;
+  const sessionPlayerToken = session?.player_token ?? null;
+
   useEffect(() => {
-    if (!session) {
+    if (!sessionGameId || !sessionPlayerToken) {
       if (wsRef.current) {
         wsRef.current.disconnect();
         wsRef.current = null;
@@ -284,34 +298,49 @@ export function App() {
     }
 
     let cancelled = false;
-    const { game_id, player_token } = session;
 
     const bootstrap = async () => {
       setBusy(true);
       try {
         const { sync, playerId } = await apiClient.getSyncWithMeta(
-          game_id,
-          player_token
+          sessionGameId,
+          sessionPlayerToken
         );
         if (cancelled) return;
+        const current = sessionRef.current;
+        const fallbackPlayerId =
+          current && current.game_id === sessionGameId && current.player_token === sessionPlayerToken
+            ? current.player_id
+            : "";
+        const fallbackJoinCode =
+          current && current.game_id === sessionGameId && current.player_token === sessionPlayerToken
+            ? current.join_code
+            : "";
+        const fallbackPlayerName =
+          current && current.game_id === sessionGameId && current.player_token === sessionPlayerToken
+            ? current.player_name
+            : "";
         const resolvedPlayerId = resolvePlayerIdFromSync(
           sync,
           playerId,
-          session.player_id
+          fallbackPlayerId
         );
         const matchedPlayer = sync.state.players.find(
           (p) => p.id === resolvedPlayerId
         );
-        const nextJoinCode = sync.state.join_code || session.join_code;
-        const nextPlayerName = matchedPlayer?.name || session.player_name;
+        const nextJoinCode = sync.state.join_code || fallbackJoinCode;
+        const nextPlayerName = matchedPlayer?.name || fallbackPlayerName;
         if (
-          resolvedPlayerId !== session.player_id ||
-          nextJoinCode !== session.join_code ||
-          nextPlayerName !== session.player_name
+          current &&
+          current.game_id === sessionGameId &&
+          current.player_token === sessionPlayerToken &&
+          (resolvedPlayerId !== current.player_id ||
+            nextJoinCode !== current.join_code ||
+            nextPlayerName !== current.player_name)
         ) {
           const updatedSession: StoredSession = {
-            game_id,
-            player_token,
+            game_id: sessionGameId,
+            player_token: sessionPlayerToken,
             player_id: resolvedPlayerId,
             join_code: nextJoinCode,
             player_name: nextPlayerName,
@@ -322,11 +351,11 @@ export function App() {
         setGameState(sync.state);
         setLegalOrders(sync.legal_orders);
         syncFromServerRef.current(sync.submitted_orders);
-        void loadAuxData(game_id, player_token, sync.state.status);
+        void loadAuxData(sessionGameId, sessionPlayerToken, sync.state.status);
       } catch (err) {
         if (cancelled) return;
         if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
-          clearSession(game_id);
+          clearSession(sessionGameId);
           setSession(null);
           setGameState(null);
           setError("Gespeicherte Sitzung ist ungültig oder abgelaufen.");
@@ -344,7 +373,7 @@ export function App() {
 
     void bootstrap();
 
-    const ws = new DiplomacyWsClient(game_id, player_token, {
+    const ws = new DiplomacyWsClient(sessionGameId, sessionPlayerToken, {
       onEvent: handleWsEvent,
       onStatusChange: setWsStatus,
     });
@@ -356,7 +385,7 @@ export function App() {
       ws.disconnect();
       wsRef.current = null;
     };
-  }, [handleWsEvent, loadAuxData, session]);
+  }, [handleWsEvent, loadAuxData, sessionGameId, sessionPlayerToken]);
 
   const handleCreateGame = async (hostName: string, playerCount: number) => {
     setBusy(true);
@@ -482,7 +511,6 @@ export function App() {
     try {
       const res = await apiClient.startGame(session.game_id, session.player_token);
       setGameState(res.state);
-      wsRef.current?.requestSync();
       void loadAuxData(session.game_id, session.player_token, res.state.status);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Spielstart fehlgeschlagen.");
@@ -597,7 +625,6 @@ export function App() {
       );
       setGameState(res.state);
       if (res.phase_resolved) {
-        wsRef.current?.requestSync();
         void loadAuxData(session.game_id, session.player_token, res.state.status);
       }
     } catch (err) {

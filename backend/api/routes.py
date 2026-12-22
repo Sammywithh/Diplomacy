@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import weakref
+from typing import Any
 
 from fastapi import (
     APIRouter,
@@ -21,7 +23,7 @@ from fastapi import (
 )
 from pydantic import BaseModel, ValidationError
 
-from backend.api.ws import extract_ws_token, ws_manager
+from backend.api.ws import _close_socket_safe, extract_ws_token, ws_manager
 from backend.config import Settings
 from backend.db import models
 from backend.engine.adjudicator import (
@@ -51,6 +53,7 @@ from backend.schemas.contracts import (
     SubmitOrdersRequest,
     SubmitOrdersResponse,
     TurnSummary,
+    WsAuthEvent,
     WsClientEvent,
     WsPhaseResolvedEvent,
     WsStateSyncEvent,
@@ -60,6 +63,11 @@ from pydantic import TypeAdapter
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api")
+
+WS_AUTH_TIMEOUT_SECONDS = 5.0
+WS_READ_TIMEOUT_SECONDS = 90.0
+WS_SYNC_MIN_INTERVAL_SECONDS = 1.0
+_UNSET: Any = object()
 
 _ws_client_event_adapter: TypeAdapter[WsClientEvent] = TypeAdapter(WsClientEvent)
 _game_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
@@ -184,39 +192,67 @@ async def _build_private_state_sync(
     db_path: str,
     game_id: str,
     player_id: str,
+    *,
+    game: models.GameRecord | None = None,
+    players: list[models.PlayerRecord] | None = None,
+    engine: DiplomacyEngine | None = None,
+    last_results: Any = _UNSET,
+    snapshot: GameStateSnapshot | None = None,
+    possible_orders: dict[str, list[str]] | None = None,
+    all_submitted_orders: dict[PowerName, list[str]] | None = None,
 ) -> WsStateSyncEvent | None:
     """Build an individualized ``state_sync`` exposing ONLY this player's orders."""
-    game = await models.get_game(db_path, game_id)
-    if game is None:
+    eff_game = game if game is not None else await models.get_game(db_path, game_id)
+    if eff_game is None:
         return None
-    players = await models.list_players(db_path, game_id)
-    target = next((p for p in players if p.id == player_id), None)
+    eff_players = players if players is not None else await models.list_players(db_path, game_id)
+    target = next((p for p in eff_players if p.id == player_id), None)
     if target is None:
         return None
 
-    engine = DiplomacyEngine.from_state(
-        game.state,
-        victory_centers=victory_centers_for_player_count(game.player_count),
+    eff_engine = engine if engine is not None else DiplomacyEngine.from_state(
+        eff_game.state,
+        victory_centers=victory_centers_for_player_count(eff_game.player_count),
     )
-    last_results = await _get_last_phase_results(db_path, game)
-    snapshot = _build_snapshot_from_records(
-        game, players, last_phase_results=last_results, engine=engine
-    )
+    if snapshot is not None:
+        eff_snapshot = snapshot
+    else:
+        eff_last_results = (
+            await _get_last_phase_results(db_path, eff_game)
+            if last_results is _UNSET
+            else last_results
+        )
+        eff_snapshot = _build_snapshot_from_records(
+            eff_game, eff_players, last_phase_results=eff_last_results, engine=eff_engine
+        )
 
     legal_orders: dict[PowerName, PowerLegalOrders] = {}
     submitted_orders: dict[PowerName, list[str]] = {}
-    if game.status == "ACTIVE" and target.powers:
-        for power in target.powers:
-            legal_orders[power] = engine.get_legal_orders(power)
-        submitted_orders = await models.get_submitted_orders_map(
-            db_path,
-            game_id=game.id,
-            turn_number=game.turn_number,
-            powers=target.powers,
+    if eff_game.status == "ACTIVE" and target.powers:
+        eff_possible = (
+            possible_orders
+            if possible_orders is not None
+            else eff_engine.get_all_possible_orders()
         )
+        for power in target.powers:
+            legal_orders[power] = eff_engine.get_legal_orders(
+                power, possible_orders=eff_possible
+            )
+        if all_submitted_orders is not None:
+            # Strictly filter preloaded orders to target.powers to preserve privacy.
+            submitted_orders = {
+                p: list(all_submitted_orders.get(p, [])) for p in target.powers
+            }
+        else:
+            submitted_orders = await models.get_submitted_orders_map(
+                db_path,
+                game_id=eff_game.id,
+                turn_number=eff_game.turn_number,
+                powers=target.powers,
+            )
 
     return WsStateSyncEvent(
-        state=snapshot,
+        state=eff_snapshot,
         legal_orders=legal_orders,
         submitted_orders=submitted_orders,
     )
@@ -226,7 +262,13 @@ async def _resolve_phase_locked(
     db_path: str,
     game: models.GameRecord,
     players: list[models.PlayerRecord],
-) -> tuple[models.GameRecord, GameStateSnapshot, WsPhaseResolvedEvent]:
+) -> tuple[
+    models.GameRecord,
+    list[models.PlayerRecord],
+    DiplomacyEngine,
+    GameStateSnapshot,
+    WsPhaseResolvedEvent,
+]:
     """Adjudicate the current phase while the caller holds ``get_game_lock(game.id)``."""
     engine = DiplomacyEngine.from_state(
         game.state,
@@ -270,19 +312,60 @@ async def _resolve_phase_locked(
         state=snapshot,
     )
 
-    return updated_game, snapshot, resolved_event
+    return updated_game, updated_players, engine, snapshot, resolved_event
 
 
 async def _after_phase_resolved(
     db_path: str,
     game_id: str,
     resolved_event: WsPhaseResolvedEvent,
+    *,
+    game: models.GameRecord | None = None,
+    players: list[models.PlayerRecord] | None = None,
+    engine: DiplomacyEngine | None = None,
 ) -> None:
     """Broadcast ``phase_resolved`` and push private ``state_sync`` to each client."""
     await ws_manager.broadcast_phase_resolved(game_id, resolved_event)
+    if not ws_manager.connected_player_ids(game_id):
+        return
+    eff_game = game if game is not None else await models.get_game(db_path, game_id)
+    if eff_game is None:
+        return
+    eff_players = players if players is not None else await models.list_players(db_path, game_id)
+    eff_engine = engine if engine is not None else DiplomacyEngine.from_state(
+        eff_game.state,
+        victory_centers=victory_centers_for_player_count(eff_game.player_count),
+    )
+    snapshot = _build_snapshot_from_records(
+        eff_game,
+        eff_players,
+        last_phase_results=resolved_event.results,
+        engine=eff_engine,
+    )
+    possible_orders = (
+        eff_engine.get_all_possible_orders() if eff_game.status == "ACTIVE" else None
+    )
+    all_orders = (
+        await models.get_submitted_orders_map(
+            db_path, game_id=eff_game.id, turn_number=eff_game.turn_number
+        )
+        if eff_game.status == "ACTIVE"
+        else {}
+    )
     await ws_manager.send_per_player(
         game_id,
-        lambda pid: _build_private_state_sync(db_path, game_id, pid),
+        lambda pid: _build_private_state_sync(
+            db_path,
+            game_id,
+            pid,
+            game=eff_game,
+            players=eff_players,
+            engine=eff_engine,
+            last_results=resolved_event.results,
+            snapshot=snapshot,
+            possible_orders=possible_orders,
+            all_submitted_orders=all_orders,
+        ),
     )
 
 
@@ -499,10 +582,23 @@ async def start_game(
         updated_players = await models.list_players(db_path, game.id)
         snapshot = _build_snapshot_from_records(started_game, updated_players, engine=engine)
 
-    await ws_manager.send_per_player(
-        game.id,
-        lambda pid: _build_private_state_sync(db_path, game.id, pid),
-    )
+    if ws_manager.connected_player_ids(game.id):
+        possible_orders = engine.get_all_possible_orders()
+        await ws_manager.send_per_player(
+            game.id,
+            lambda pid: _build_private_state_sync(
+                db_path,
+                game.id,
+                pid,
+                game=started_game,
+                players=updated_players,
+                engine=engine,
+                last_results=None,
+                snapshot=snapshot,
+                possible_orders=possible_orders,
+                all_submitted_orders={},
+            ),
+        )
     return StartGameResponse(game_id=game.id, state=snapshot)
 
 
@@ -517,6 +613,9 @@ async def submit_orders(
     lock = get_game_lock(request, game_id)
 
     resolved_event: WsPhaseResolvedEvent | None = None
+    resolved_game: models.GameRecord | None = None
+    resolved_players: list[models.PlayerRecord] | None = None
+    resolved_engine: DiplomacyEngine | None = None
     updated_player_ready: bool = False
     order_count = 0
     accepted: list[str] = []
@@ -586,9 +685,13 @@ async def submit_orders(
         updated_player_ready = current_player.is_ready
 
         if desired_ready is True and players and all(p.is_ready for p in players):
-            _, _, resolved_event = await _resolve_phase_locked(
-                db_path, game, players
-            )
+            (
+                resolved_game,
+                resolved_players,
+                resolved_engine,
+                _,
+                resolved_event,
+            ) = await _resolve_phase_locked(db_path, game, players)
 
     # Broadcasts happen after releasing the DB lock.
     await ws_manager.broadcast_orders_updated(
@@ -599,7 +702,14 @@ async def submit_orders(
             game.id, player.id, updated_player_ready
         )
     if resolved_event is not None:
-        await _after_phase_resolved(db_path, game.id, resolved_event)
+        await _after_phase_resolved(
+            db_path,
+            game.id,
+            resolved_event,
+            game=resolved_game,
+            players=resolved_players,
+            engine=resolved_engine,
+        )
 
     return SubmitOrdersResponse(
         power=payload.power,
@@ -620,6 +730,9 @@ async def toggle_ready(
     lock = get_game_lock(request, game_id)
 
     resolved_event: WsPhaseResolvedEvent | None = None
+    resolved_game: models.GameRecord | None = None
+    resolved_players: list[models.PlayerRecord] | None = None
+    resolved_engine: DiplomacyEngine | None = None
     new_ready = False
 
     async with lock:
@@ -641,9 +754,13 @@ async def toggle_ready(
         players = await models.list_players(db_path, game.id)
 
         if new_ready and players and all(p.is_ready for p in players):
-            _, snapshot, resolved_event = await _resolve_phase_locked(
-                db_path, game, players
-            )
+            (
+                resolved_game,
+                resolved_players,
+                resolved_engine,
+                snapshot,
+                resolved_event,
+            ) = await _resolve_phase_locked(db_path, game, players)
             final_ready = False
         else:
             last_results = await _get_last_phase_results(db_path, game)
@@ -654,7 +771,14 @@ async def toggle_ready(
 
     await ws_manager.broadcast_player_ready_changed(game.id, player.id, new_ready)
     if resolved_event is not None:
-        await _after_phase_resolved(db_path, game.id, resolved_event)
+        await _after_phase_resolved(
+            db_path,
+            game.id,
+            resolved_event,
+            game=resolved_game,
+            players=resolved_players,
+            engine=resolved_engine,
+        )
 
     return ReadyResponse(
         player_id=player.id,
@@ -773,31 +897,86 @@ async def get_replay_turn(
 
 
 async def websocket_game_endpoint(websocket: WebSocket, game_id: str) -> None:
-    """Handle authenticated per-game WebSocket sessions."""
+    """Handle authenticated per-game WebSocket sessions (header or first-message auth)."""
     db_path = str(websocket.app.state.settings.db_path)
+    await websocket.accept()
+
     token = extract_ws_token(websocket)
     if not token:
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Missing token")
-        return
+        try:
+            raw_auth = await asyncio.wait_for(
+                websocket.receive_json(), timeout=WS_AUTH_TIMEOUT_SECONDS
+            )
+        except (TimeoutError, WebSocketDisconnect):
+            await _close_socket_safe(
+                websocket,
+                code=status.WS_1008_POLICY_VIOLATION,
+                reason="Missing auth frame",
+            )
+            return
+        except Exception:  # noqa: BLE001 — malformed JSON before auth must close immediately
+            await _close_socket_safe(
+                websocket,
+                code=status.WS_1008_POLICY_VIOLATION,
+                reason="Invalid auth payload",
+            )
+            return
+
+        try:
+            auth_event = _ws_client_event_adapter.validate_python(raw_auth)
+        except ValidationError:
+            await _close_socket_safe(
+                websocket,
+                code=status.WS_1008_POLICY_VIOLATION,
+                reason="Invalid auth event",
+            )
+            return
+
+        if not isinstance(auth_event, WsAuthEvent) or not auth_event.token.strip():
+            await _close_socket_safe(
+                websocket,
+                code=status.WS_1008_POLICY_VIOLATION,
+                reason="Auth event required",
+            )
+            return
+        token = auth_event.token.strip()
 
     game = await models.get_game(db_path, game_id)
     if game is None:
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Game not found")
+        await _close_socket_safe(
+            websocket, code=status.WS_1008_POLICY_VIOLATION, reason="Game not found"
+        )
         return
 
     player = await models.verify_player_token(db_path, game_id, token)
     if player is None:
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid token")
+        await _close_socket_safe(
+            websocket, code=status.WS_1008_POLICY_VIOLATION, reason="Invalid token"
+        )
         return
 
-    await ws_manager.connect(game_id, player.id, websocket)
+    await ws_manager.register(game_id, player.id, websocket)
     try:
         initial_sync = await _build_private_state_sync(db_path, game_id, player.id)
         if initial_sync is not None:
-            await ws_manager.send_event(websocket, initial_sync)
+            sent = await ws_manager.send_event(websocket, initial_sync)
+            if not sent:
+                return
 
+        last_sync_ts: float | None = None
         while True:
-            raw_data = await websocket.receive_json()
+            try:
+                raw_data = await asyncio.wait_for(
+                    websocket.receive_json(), timeout=WS_READ_TIMEOUT_SECONDS
+                )
+            except TimeoutError:
+                await _close_socket_safe(
+                    websocket,
+                    code=status.WS_1001_GOING_AWAY,
+                    reason="Idle timeout",
+                )
+                break
+
             try:
                 event = _ws_client_event_adapter.validate_python(raw_data)
             except ValidationError:
@@ -806,12 +985,21 @@ async def websocket_game_endpoint(websocket: WebSocket, game_id: str) -> None:
                 )
                 continue
 
-            if event.type == "ping":
+            if event.type in ("ping", "auth"):
                 continue
             if event.type == "request_sync":
+                now = time.monotonic()
+                if (
+                    last_sync_ts is not None
+                    and (now - last_sync_ts) < WS_SYNC_MIN_INTERVAL_SECONDS
+                ):
+                    continue
+                last_sync_ts = now
                 fresh_sync = await _build_private_state_sync(db_path, game_id, player.id)
                 if fresh_sync is not None:
-                    await ws_manager.send_event(websocket, fresh_sync)
+                    sent = await ws_manager.send_event(websocket, fresh_sync)
+                    if not sent:
+                        break
     except WebSocketDisconnect:
         pass
     except Exception as exc:  # noqa: BLE001 — avoid unhandled task traces on abrupt socket errors

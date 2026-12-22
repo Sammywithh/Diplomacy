@@ -422,9 +422,7 @@ export class DiplomacyWsClient {
     this.clearTimers();
     this.callbacks.onStatusChange?.(isReconnect ? "reconnecting" : "connecting");
 
-    const url = `${this.baseWsUrl}/games/${encodeURIComponent(
-      this.gameId
-    )}?token=${encodeURIComponent(this.token)}`;
+    const url = `${this.baseWsUrl}/games/${encodeURIComponent(this.gameId)}`;
 
     let socket: WebSocket;
     try {
@@ -443,7 +441,7 @@ export class DiplomacyWsClient {
       }
       this.attempt = 0;
       this.callbacks.onStatusChange?.("open");
-      this.requestSync();
+      this.send({ type: "auth", token: this.token });
       this.pingTimer = window.setInterval(() => {
         this.ping();
       }, 25000);

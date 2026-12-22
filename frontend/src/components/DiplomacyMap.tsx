@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
-  type WheelEvent as ReactWheelEvent,
 } from "react";
 import mapSvgRaw from "../assets/map.svg?raw";
 import type {
@@ -428,29 +427,35 @@ export function DiplomacyMap({
     }
   };
 
-  const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
+  useEffect(() => {
     const vp = viewportRef.current;
     if (!vp) return;
-    const rect = vp.getBoundingClientRect();
-    const mouseX = e.clientX - rect.left;
-    const mouseY = e.clientY - rect.top;
-    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-    userTransformedRef.current = true;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = vp.getBoundingClientRect();
+      const mouseX = e.clientX - rect.left;
+      const mouseY = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      userTransformedRef.current = true;
 
-    setTransform((prev) => {
-      const nextScale = Math.min(
-        MAX_SCALE,
-        Math.max(MIN_SCALE * 0.6, prev.scale * factor)
-      );
-      const ratio = nextScale / prev.scale;
-      return {
-        scale: nextScale,
-        x: mouseX - (mouseX - prev.x) * ratio,
-        y: mouseY - (mouseY - prev.y) * ratio,
-      };
-    });
-  };
+      setTransform((prev) => {
+        const nextScale = Math.min(
+          MAX_SCALE,
+          Math.max(MIN_SCALE * 0.6, prev.scale * factor)
+        );
+        const ratio = nextScale / prev.scale;
+        return {
+          scale: nextScale,
+          x: mouseX - (mouseX - prev.x) * ratio,
+          y: mouseY - (mouseY - prev.y) * ratio,
+        };
+      });
+    };
+    vp.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      vp.removeEventListener("wheel", onWheel);
+    };
+  }, []);
 
   const zoomBy = (factor: number) => {
     const cx = viewportSize.width / 2;
@@ -742,7 +747,6 @@ export function DiplomacyMap({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onWheel={handleWheel}
     >
       <div
         className="map-stage"

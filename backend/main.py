@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.api.routes import router as api_router
 from backend.api.routes import websocket_game_endpoint
+from backend.api.ws import ws_manager
 from backend.config import Settings, settings as default_settings
 from backend.db.database import init_db
 
@@ -40,7 +41,10 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.settings = cfg
         await init_db(cfg.db_path)
-        yield
+        try:
+            yield
+        finally:
+            await ws_manager.close_all()
 
     app = FastAPI(title="Diplomacy Web", lifespan=lifespan)
     app.state.settings = cfg

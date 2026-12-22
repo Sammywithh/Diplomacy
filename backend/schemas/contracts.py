@@ -329,6 +329,11 @@ WsServerEvent = Annotated[
 ]
 
 
+class WsAuthEvent(BaseModel):
+    type: Literal["auth"] = "auth"
+    token: str = Field(min_length=16, max_length=128)
+
+
 class WsPingEvent(BaseModel):
     type: Literal["ping"] = "ping"
 
@@ -338,6 +343,6 @@ class WsRequestSyncEvent(BaseModel):
 
 
 WsClientEvent = Annotated[
-    WsPingEvent | WsRequestSyncEvent,
+    WsAuthEvent | WsPingEvent | WsRequestSyncEvent,
     Field(discriminator="type"),
 ]

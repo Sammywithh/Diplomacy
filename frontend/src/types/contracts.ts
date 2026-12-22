@@ -323,6 +323,11 @@ export type WsServerEvent =
   | WsPhaseResolvedEvent
   | WsErrorEvent;
 
+export interface WsAuthEvent {
+  type: "auth";
+  token: string;
+}
+
 export interface WsPingEvent {
   type: "ping";
 }
@@ -331,4 +336,4 @@ export interface WsRequestSyncEvent {
   type: "request_sync";
 }
 
-export type WsClientEvent = WsPingEvent | WsRequestSyncEvent;
+export type WsClientEvent = WsAuthEvent | WsPingEvent | WsRequestSyncEvent;
