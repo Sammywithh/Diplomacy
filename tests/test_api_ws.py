@@ -867,7 +867,8 @@ def test_sync_exposes_x_player_id_header(tmp_path: Path) -> None:
 
 _EXPECTED_CSP = (
     "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'"
+    "img-src 'self' data:; font-src 'self' data:; "
+    "connect-src 'self' ws: wss:; frame-ancestors 'none'"
 )
 
 
