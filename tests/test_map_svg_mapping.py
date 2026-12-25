@@ -148,3 +148,51 @@ def test_case_normalization_and_abbreviation_aliases() -> None:
     assert engine_loc_to_svg_id("swi") == "swiss"
     assert svg_id_to_engine_loc("swiss") == "SWI"
     assert svg_id_counts.get("swiss") == 1
+
+
+def test_names_layer_uses_uniform_title_case_without_stray_abbreviations() -> None:
+    root = ET.parse(MAP_SVG_PATH).getroot()
+    names_group = next(
+        (el for el in root.iter() if el.attrib.get("id") == "names"),
+        None,
+    )
+    assert names_group is not None, "Missing #names layer in map.svg"
+
+    removed_abbrs = {"LVN", "LVP", "GOL", "NRG", "NTH", "BOT", "HEL", "TYS"}
+    present_ids: set[str] = set()
+    sea_labels: dict[str, str] = {}
+    land_labels: dict[str, str] = {}
+    coast_labels: list[str] = []
+
+    for child in list(names_group):
+        if not child.tag.endswith("text"):
+            continue
+        tid = child.attrib.get("id", "")
+        cls = child.attrib.get("class", "")
+        present_ids.add(tid)
+        text = " ".join(
+            "".join(t.itertext()).strip()
+            for t in child.iter()
+            if t.tag.endswith("tspan")
+        ).strip()
+        if cls == "map-label-sea":
+            sea_labels[tid] = text
+        elif cls == "map-label-land":
+            land_labels[tid] = text
+        elif cls == "map-label-coast":
+            coast_labels.append(text)
+
+    assert present_ids.isdisjoint(removed_abbrs), (
+        f"Unexpected stray abbreviation labels left in #names: {present_ids & removed_abbrs}"
+    )
+    assert len(land_labels) == 56
+    assert len(sea_labels) == 20
+    assert len(coast_labels) == 6
+    assert land_labels["Livonia"] == "Livonia"
+    assert land_labels["Liverpool"] == "Liverpool"
+    assert sea_labels["SKA"] == "Skagerrak"
+    assert sea_labels["North-Sea"] == "North Sea"
+    assert sea_labels["Norwegian-Sea"] == "Norwegian Sea"
+    assert sea_labels["Gulf-of-Lyon"] == "Gulf of Lyon"
+    for tid, txt in sea_labels.items():
+        assert txt != txt.upper(), f"Sea label {tid!r} must not be ALL CAPS: {txt!r}"

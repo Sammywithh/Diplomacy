@@ -130,6 +130,18 @@ body {
   border-color: var(--border-strong);
 }
 
+.btn-icon.is-active {
+  background-color: var(--accent-primary);
+  color: var(--accent-primary-fg);
+  border-color: var(--accent-primary);
+}
+
+.map-code-toggle {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
 .btn-template {
   padding: 5px 9px;
   font-size: 11px;
@@ -537,12 +549,134 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 6px 12px;
   background-color: var(--bg-elevated);
   border-bottom: 1px solid var(--border-strong);
   color: var(--accent-primary);
   font-size: 12px;
   flex-shrink: 0;
+}
+
+/* -------------------------------------------------------------------------
+   Endgame & claim-victory modal (strictly matte, zero backdrop-filter/blur)
+   ------------------------------------------------------------------------- */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background-color: rgba(13, 15, 18, 0.86);
+}
+
+.modal-dialog {
+  width: 100%;
+  max-width: 680px;
+  max-height: calc(100dvh - 40px);
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 0px;
+  overflow: hidden;
+}
+
+.modal-dialog--compact {
+  max-width: 460px;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background-color: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--text-primary);
+}
+
+.modal-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.modal-body {
+  padding: 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.modal-copy {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.endgame-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.endgame-winner {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: 0.04em;
+}
+
+.endgame-reason {
+  font-size: 11px;
+  color: var(--text-secondary);
+  letter-spacing: 0.06em;
+}
+
+.endgame-table-wrap {
+  border: 1px solid var(--border-subtle);
+  overflow-x: auto;
+}
+
+.endgame-table td,
+.endgame-table th {
+  padding: 8px 10px;
+  white-space: nowrap;
+}
+
+.endgame-table tr:last-child td {
+  border-bottom: none;
+}
+
+.endgame-table .col-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  background-color: var(--bg-canvas);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .workspace-main {
@@ -729,7 +863,42 @@ button:disabled {
   paint-order: stroke fill !important;
   font-family: ui-sans-serif, system-ui, -apple-system, sans-serif !important;
   font-weight: 600 !important;
-  opacity: 0.88;
+  opacity: 0.9;
+}
+
+.diplomacy-base-svg #names text.map-label-land,
+.diplomacy-base-svg #names text.map-label-land tspan {
+  font-style: normal !important;
+}
+
+.diplomacy-base-svg #names text.map-label-sea,
+.diplomacy-base-svg #names text.map-label-sea tspan {
+  font-style: italic !important;
+  font-weight: 500 !important;
+  fill: var(--text-secondary) !important;
+  opacity: 0.78;
+}
+
+.diplomacy-base-svg #names text.map-label-coast,
+.diplomacy-base-svg #names text.map-label-coast tspan {
+  font-style: normal !important;
+  font-weight: 700 !important;
+  fill: var(--text-secondary) !important;
+  opacity: 0.85;
+}
+
+.code-badge-rect {
+  fill: var(--bg-canvas);
+  fill-opacity: 0.88;
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.code-badge-text {
+  fill: var(--text-primary);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
 }
 
 .diplomacy-base-svg .map-province {

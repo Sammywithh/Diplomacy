@@ -18,6 +18,12 @@ export type PhaseType = "M" | "R" | "A" | "C";
 
 export type GameStatus = "LOBBY" | "ACTIVE" | "COMPLETED";
 
+export type VictoryReason =
+  | "SOLO_CENTERS"
+  | "COALITION_CENTERS"
+  | "OPPONENTS_ELIMINATED"
+  | "DRAW";
+
 export type OrderType =
   | "HOLD"
   | "MOVE"
@@ -179,6 +185,10 @@ export interface GameStateSnapshot {
   last_phase_results: Record<string, string[]> | null;
   winner: PowerName | null;
   draw_powers: PowerName[];
+  winner_player_id: string | null;
+  victory_reason: VictoryReason | null;
+  can_claim_victory: boolean;
+  eligible_victory_player_id: string | null;
 }
 
 export interface CreateGameRequest {
@@ -207,6 +217,11 @@ export interface JoinGameResponse {
 }
 
 export interface StartGameResponse {
+  game_id: string;
+  state: GameStateSnapshot;
+}
+
+export interface ClaimVictoryResponse {
   game_id: string;
   state: GameStateSnapshot;
 }

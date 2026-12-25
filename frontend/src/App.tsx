@@ -10,6 +10,7 @@ import {
   type WsConnectionStatus,
 } from "./api/client";
 import { DiplomacyMap } from "./components/DiplomacyMap";
+import { ClaimVictoryModal, EndgameModal } from "./components/EndgameModal";
 import {
   IconAlert,
   IconCheck,
@@ -128,6 +129,12 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [selectedPower, setSelectedPower] = useState<PowerName | null>(null);
   const [rejoinCopied, setRejoinCopied] = useState(false);
+  const [claimPromptDismissed, setClaimPromptDismissed] = useState(false);
+  const [endgameModalDismissed, setEndgameModalDismissed] = useState(false);
+
+  const prevCanClaimRef = useRef(false);
+  const prevStatusRef = useRef<string | null>(null);
+  const prevGameIdRef = useRef<string | null>(null);
 
   const wsRef = useRef<DiplomacyWsClient | null>(null);
   const sessionRef = useRef<StoredSession | null>(session);
@@ -139,6 +146,33 @@ export function App() {
   );
 
   const myPowers = useMemo<PowerName[]>(() => me?.powers ?? [], [me?.powers]);
+
+  const isSoleSurvivor =
+    gameState?.status === "ACTIVE" &&
+    gameState.can_claim_victory &&
+    session !== null &&
+    gameState.eligible_victory_player_id === session.player_id;
+
+  useEffect(() => {
+    const gid = gameState?.game_id ?? null;
+    const status = gameState?.status ?? null;
+    const canClaim = Boolean(gameState?.can_claim_victory);
+
+    if (gid !== prevGameIdRef.current) {
+      prevGameIdRef.current = gid;
+      setClaimPromptDismissed(false);
+      setEndgameModalDismissed(false);
+    } else {
+      if (canClaim && !prevCanClaimRef.current) {
+        setClaimPromptDismissed(false);
+      }
+      if (status === "COMPLETED" && prevStatusRef.current !== "COMPLETED") {
+        setEndgameModalDismissed(false);
+      }
+    }
+    prevCanClaimRef.current = canClaim;
+    prevStatusRef.current = status;
+  }, [gameState?.can_claim_victory, gameState?.game_id, gameState?.status]);
 
   useEffect(() => {
     if (myPowers.length > 0 && (!selectedPower || !myPowers.includes(selectedPower))) {
@@ -679,6 +713,28 @@ export function App() {
     }
   };
 
+  const handleClaimVictory = async () => {
+    if (!session) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await apiClient.claimVictory(session.game_id, session.player_token);
+      setGameState(res.state);
+      setLegalOrders({});
+      setClaimPromptDismissed(true);
+      setEndgameModalDismissed(false);
+      void loadAuxData(session.game_id, session.player_token, res.state.status);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Sieg konnte nicht beansprucht werden."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   // Lobby or waiting room
   if (!session || !gameState || gameState.status === "LOBBY") {
     return (
@@ -785,12 +841,29 @@ export function App() {
       {gameState.status === "COMPLETED" && (
         <div className="workspace-banner mono">
           <span>
-            {gameState.winner
-              ? `SPIEL BEENDET — SIEGER: ${POWER_LABELS[gameState.winner].toUpperCase()}`
-              : gameState.draw_powers.length > 0
-                ? `SPIEL BEENDET — UNENTSCHIEDEN: ${gameState.draw_powers.map((p) => POWER_SHORT[p]).join(", ")}`
-                : "SPIEL BEENDET"}
+            {(() => {
+              const winnerPlayer = gameState.winner_player_id
+                ? gameState.players.find((p) => p.id === gameState.winner_player_id)
+                : null;
+              if (winnerPlayer) {
+                return `SPIEL BEENDET — SIEGER: ${winnerPlayer.name.toUpperCase()}`;
+              }
+              if (gameState.winner) {
+                return `SPIEL BEENDET — SIEGER: ${POWER_LABELS[gameState.winner].toUpperCase()}`;
+              }
+              if (gameState.draw_powers.length > 0) {
+                return `SPIEL BEENDET — UNENTSCHIEDEN: ${gameState.draw_powers.map((p) => POWER_SHORT[p]).join(", ")}`;
+              }
+              return "SPIEL BEENDET";
+            })()}
           </span>
+          <button
+            type="button"
+            className="btn-secondary btn-compact mono"
+            onClick={() => setEndgameModalDismissed(false)}
+          >
+            Endstand anzeigen
+          </button>
         </div>
       )}
 
@@ -813,9 +886,7 @@ export function App() {
               highlights={orderBuilder.highlights}
               draftOrders={orderBuilder.draftOrders}
               replayOrders={replayTurn ? replayTurn.orders : null}
-              orderResults={
-                replayTurn ? replayTurn.results : gameState.last_phase_results
-              }
+              orderResults={replayTurn ? replayTurn.results : null}
               modeHint={orderBuilder.modeHint}
               readOnly={isReplay || gameState.status !== "ACTIVE"}
               onProvinceClick={orderBuilder.handleProvinceClick}
@@ -855,6 +926,7 @@ export function App() {
           replayTurn={replayTurn}
           isReady={me?.is_ready ?? false}
           submitting={submitting}
+          canClaimVictory={Boolean(isSoleSurvivor)}
           onEditUnit={orderBuilder.selectUnitForEdit}
           onRemoveOrder={orderBuilder.removeOrderAt}
           onClearPower={orderBuilder.clearPowerDraft}
@@ -864,8 +936,26 @@ export function App() {
             await handleSaveAllOrders();
           }}
           onToggleReady={handleToggleReady}
+          onClaimVictory={handleClaimVictory}
         />
       </main>
+
+      {isSoleSurvivor && !claimPromptDismissed && (
+        <ClaimVictoryModal
+          submitting={submitting}
+          onClaim={handleClaimVictory}
+          onContinue={() => setClaimPromptDismissed(true)}
+        />
+      )}
+
+      {gameState.status === "COMPLETED" && !endgameModalDismissed && (
+        <EndgameModal
+          snapshot={gameState}
+          turns={turns}
+          onClose={() => setEndgameModalDismissed(true)}
+          onLeaveGame={handleLeaveGame}
+        />
+      )}
     </div>
   );
 }

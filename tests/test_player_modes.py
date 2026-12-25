@@ -254,3 +254,52 @@ def test_two_player_victory_threshold_is_24_centers() -> None:
     assert len(eng_2p_24.get_centers()["FRANCE"]) == 24
     assert res_24.is_game_done is True
     assert res_24.winner == "FRANCE"
+
+
+def test_spring_supply_center_occupation_without_fall_hold_grants_no_sc_or_build() -> None:
+    """Occupying neutral or enemy supply centers only in Spring must NOT award SCs or builds."""
+    engine = DiplomacyEngine.new_game()
+    # Spring 1901: Germany moves onto neutral DEN; Austria moves into enemy VEN.
+    res_spring = engine.adjudicate_phase({
+        "GERMANY": ["F KIE - DEN"],
+        "AUSTRIA": ["A VIE - TYR", "A BUD - SER"],
+        "ITALY": ["A VEN - PIE"],
+    })
+    assert res_spring.new_phase == "F1901M"
+    assert "DEN" not in engine.get_centers()["GERMANY"]
+    assert "SER" not in engine.get_centers()["AUSTRIA"]
+    assert engine.get_builds()["GERMANY"] == 0
+    assert engine.get_builds()["AUSTRIA"] == 0
+
+    # Fall 1901: move Austria into VEN in Spring? Do a second clean custom position for enemy SC.
+    # Also move Germany out of DEN and Austria out of SER in Fall -> still 3 SCs and 0 builds!
+    res_fall = engine.adjudicate_phase({
+        "GERMANY": ["F DEN - SWE"],
+        "AUSTRIA": ["A SER - GRE", "A TYR - VEN"],
+    })
+    assert res_fall.new_phase == "W1901A"
+    # DEN & SER were left before Winter capture, so not gained; SWE & GRE were occupied in Fall, so gained.
+    assert "DEN" not in engine.get_centers()["GERMANY"]
+    assert "SWE" in engine.get_centers()["GERMANY"]
+    assert engine.get_builds()["GERMANY"] == 1
+    assert "SER" not in engine.get_centers()["AUSTRIA"]
+    assert "GRE" in engine.get_centers()["AUSTRIA"]
+    assert "VEN" in engine.get_centers()["AUSTRIA"]
+    assert engine.get_builds()["AUSTRIA"] == 2
+
+    # Enemy SC entered in Spring and vacated in Fall stays with original owner.
+    enemy_eng = DiplomacyEngine.create_custom_position(
+        phase="S1901M",
+        units={"AUSTRIA": ["A TYR", "A BUD", "F TRI"], "ITALY": ["A ROM", "F NAP"]},
+        centers={"AUSTRIA": ["VIE", "BUD", "TRI"], "ITALY": ["VEN", "ROM", "NAP"]},
+        clear_default_centers=True,
+    )
+    enemy_eng.adjudicate_phase({"AUSTRIA": ["A TYR - VEN"]})
+    assert enemy_eng.get_phase() == "F1901M"
+    assert "VEN" in enemy_eng.get_centers()["ITALY"]
+    assert "VEN" not in enemy_eng.get_centers()["AUSTRIA"]
+    enemy_eng.adjudicate_phase({"AUSTRIA": ["A VEN - PIE"]})
+    assert enemy_eng.get_phase() == "W1901A"
+    assert "VEN" in enemy_eng.get_centers()["ITALY"]
+    assert "VEN" not in enemy_eng.get_centers()["AUSTRIA"]
+    assert enemy_eng.get_builds()["AUSTRIA"] == 0

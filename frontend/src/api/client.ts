@@ -1,4 +1,5 @@
 import type {
+  ClaimVictoryResponse,
   CreateGameRequest,
   CreateGameResponse,
   GameStateSnapshot,
@@ -263,6 +264,14 @@ export class DiplomacyApiClient {
   startGame(gameId: string, token: string): Promise<StartGameResponse> {
     return this.request<StartGameResponse>(
       `/games/${encodeURIComponent(gameId)}/start`,
+      { method: "POST" },
+      token
+    );
+  }
+
+  claimVictory(gameId: string, token: string): Promise<ClaimVictoryResponse> {
+    return this.request<ClaimVictoryResponse>(
+      `/games/${encodeURIComponent(gameId)}/claim-victory`,
       { method: "POST" },
       token
     );

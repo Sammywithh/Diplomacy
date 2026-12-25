@@ -1083,3 +1083,325 @@ async def test_commit_phase_resolution_cleans_resolved_turn_orders_only(
 
     assert turn0_count == 0
     assert [row[0] for row in turn1_rows] == ["A BUR H"]
+
+
+# ---------------------------------------------------------------------------
+# Coalition Victory (2p), Single-Power Victory (3p/4p), Elimination & Claim Victory
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_schema_v2_to_v3_migration_is_idempotent(tmp_path: Path) -> None:
+    db_path = tmp_path / "v2.db"
+    state_json = json.dumps(new_game_state())
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );
+            CREATE TABLE games (
+                id TEXT PRIMARY KEY,
+                join_code TEXT NOT NULL UNIQUE,
+                status TEXT NOT NULL,
+                player_count INTEGER NOT NULL,
+                current_phase TEXT NOT NULL,
+                turn_number INTEGER NOT NULL DEFAULT 0,
+                state_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (2, '2026-01-01T00:00:00+00:00')"
+        )
+        conn.execute(
+            """
+            INSERT INTO games (id, join_code, status, player_count, current_phase, turn_number, state_json, created_at, updated_at)
+            VALUES ('g-v2', 'MIGV20', 'ACTIVE', 2, 'S1901M', 0, ?, '2026-01-01', '2026-01-01')
+            """,
+            (state_json,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    await database.init_db(db_path)
+    await database.init_db(db_path)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(games)")}
+        versions = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
+    finally:
+        conn.close()
+
+    assert {"victory_reason", "winner_player_id", "winner_power", "draw_powers_json"}.issubset(cols)
+    assert {2, 3}.issubset(versions)
+
+
+def test_two_player_coalition_victory_and_18sc_does_not_end_early(tmp_path: Path) -> None:
+    """In 2p mode, a single power at 18 SCs (<24 combined) continues; 24 combined ends as COALITION_CENTERS."""
+    from backend.engine.adjudicator import DiplomacyEngine
+
+    app, db_path = _make_app(tmp_path)
+    with TestClient(app) as client:
+        game = _create_and_start_2p_game(client)
+        game_id = game["game_id"]
+        host_id = game["host"]["player_id"]
+        host_tok = game["host"]["player_token"]
+        guest_tok = game["guest"]["player_token"]
+        p0, p1, p2 = game["host_powers"][:3]
+        opp0 = game["guest_powers"][0]
+
+        # 1) One power reaches 18 SCs, combined = 18 (<24) -> MUST stay ACTIVE.
+        sc_17 = [
+            "LON", "EDI", "LVP", "BRE", "PAR", "MAR", "SPA", "POR",
+            "BEL", "HOL", "DEN", "NWY", "SWE", "KIE", "BER", "MUN", "TUN",
+        ]
+        eng1 = DiplomacyEngine.create_custom_position(
+            phase="F1905M",
+            units={p0: ["A BUL"], opp0: ["A SMY"]},
+            centers={p0: sc_17, opp0: ["SMY"]},
+            victory_centers=24,
+            clear_default_centers=True,
+        )
+        asyncio.run(
+            models.update_game_state(
+                db_path,
+                game_id,
+                status="ACTIVE",
+                current_phase="F1905M",
+                turn_number=10,
+                state=eng1.export_state(),
+            )
+        )
+        assert client.post(
+            f"/api/games/{game_id}/orders",
+            headers=_auth_header(host_tok),
+            json={"power": p0, "orders": ["A BUL - SER"], "ready": True},
+        ).status_code == 200
+        r_res1 = client.post(
+            f"/api/games/{game_id}/ready",
+            headers=_auth_header(guest_tok),
+            json={"is_ready": True},
+        )
+        assert r_res1.status_code == 200
+        st1 = r_res1.json()["state"]
+        assert len(st1["centers"][p0]) == 18
+        assert st1["status"] == "ACTIVE"
+        assert st1["victory_reason"] is None
+
+        # 2) Combined centers across p0 + p1 + p2 reach 24 in Fall -> COMPLETED COALITION_CENTERS!
+        sc_p0 = ["LON", "EDI", "LVP", "BRE", "PAR", "MAR", "SPA", "POR", "BEL", "HOL"]  # 10
+        sc_p1 = ["DEN", "NWY", "SWE", "KIE", "BER", "MUN", "TUN", "ROM"]  # 8
+        sc_p2 = ["NAP", "VEN", "TRI", "VIE", "BUD"]  # 5 -> total 23, moving into SER makes 24
+        eng2 = DiplomacyEngine.create_custom_position(
+            phase="F1906M",
+            units={p0: ["A BUL"], opp0: ["A SMY"]},
+            centers={p0: sc_p0, p1: sc_p1, p2: sc_p2, opp0: ["SMY"]},
+            victory_centers=24,
+            clear_default_centers=True,
+        )
+        asyncio.run(
+            models.update_game_state(
+                db_path,
+                game_id,
+                status="ACTIVE",
+                current_phase="F1906M",
+                turn_number=12,
+                state=eng2.export_state(),
+            )
+        )
+        assert client.post(
+            f"/api/games/{game_id}/orders",
+            headers=_auth_header(host_tok),
+            json={"power": p0, "orders": ["A BUL - SER"], "ready": True},
+        ).status_code == 200
+        r_res2 = client.post(
+            f"/api/games/{game_id}/ready",
+            headers=_auth_header(guest_tok),
+            json={"is_ready": True},
+        )
+        assert r_res2.status_code == 200
+        st2 = r_res2.json()["state"]
+        assert st2["status"] == "COMPLETED"
+        assert st2["victory_reason"] == "COALITION_CENTERS"
+        assert st2["winner_player_id"] == host_id
+        assert st2["winner"] == p0
+
+        # Persists across fresh reload
+        reloaded = client.get(f"/api/games/{game_id}").json()
+        assert reloaded["status"] == "COMPLETED"
+        assert reloaded["victory_reason"] == "COALITION_CENTERS"
+        assert reloaded["winner_player_id"] == host_id
+        assert reloaded["winner"] == p0
+
+
+def test_three_player_mode_keeps_single_power_18sc_rule(tmp_path: Path) -> None:
+    """In 3p mode, combined >= 18 across two assigned powers must NOT win; single power 18 wins."""
+    from backend.engine.adjudicator import DiplomacyEngine
+
+    app, db_path = _make_app(tmp_path)
+    with TestClient(app) as client:
+        r_create = client.post("/api/games", json={"host_name": "P1", "player_count": 3})
+        p1 = r_create.json()
+        game_id = p1["game_id"]
+        p2 = client.post("/api/games/join", json={"player_name": "P2", "join_code": p1["join_code"]}).json()
+        p3 = client.post("/api/games/join", json={"player_name": "P3", "join_code": p1["join_code"]}).json()
+        started = client.post(
+            f"/api/games/{game_id}/start",
+            headers=_auth_header(p1["player_token"]),
+        ).json()["state"]
+
+        players = {p["id"]: p for p in started["players"]}
+        h_powers = players[p1["player_id"]]["powers"]
+        o1 = players[p2["player_id"]]["powers"][0]
+        o2 = players[p3["player_id"]]["powers"][0]
+
+        eng = DiplomacyEngine.create_custom_position(
+            phase="F1905M",
+            units={h_powers[0]: ["A BUL"], o1: ["A SMY"], o2: ["A ANK"]},
+            centers={
+                h_powers[0]: ["LON", "EDI", "LVP", "BRE", "PAR", "MAR", "SPA", "POR", "BEL", "HOL"],  # 10 -> 11
+                h_powers[1]: ["DEN", "NWY", "SWE", "KIE", "BER", "MUN", "TUN", "ROM", "NAP"],  # 9 -> combined 20
+                o1: ["SMY"],
+                o2: ["ANK"],
+            },
+            victory_centers=18,
+            clear_default_centers=True,
+        )
+        asyncio.run(
+            models.update_game_state(
+                db_path,
+                game_id,
+                status="ACTIVE",
+                current_phase="F1905M",
+                turn_number=10,
+                state=eng.export_state(),
+            )
+        )
+        client.post(
+            f"/api/games/{game_id}/orders",
+            headers=_auth_header(p1["player_token"]),
+            json={"power": h_powers[0], "orders": ["A BUL - SER"], "ready": True},
+        )
+        client.post(f"/api/games/{game_id}/ready", headers=_auth_header(p2["player_token"]), json={"is_ready": True})
+        res = client.post(f"/api/games/{game_id}/ready", headers=_auth_header(p3["player_token"]), json={"is_ready": True})
+        assert res.status_code == 200
+        assert res.json()["state"]["status"] == "ACTIVE"
+        assert res.json()["state"]["victory_reason"] is None
+
+
+def test_claim_victory_elimination_cd_and_ready_skip(tmp_path: Path) -> None:
+    """Sole remaining human player can claim victory even with CD powers alive, and skip eliminated ready checks."""
+    from backend.engine.adjudicator import DiplomacyEngine
+
+    app, db_path = _make_app(tmp_path)
+    with TestClient(app) as client:
+        game = _create_and_start_2p_game(client)
+        game_id = game["game_id"]
+        host_id = game["host"]["player_id"]
+        host_tok = game["host"]["player_token"]
+        guest_tok = game["guest"]["player_token"]
+        host_p0 = game["host_powers"][0]
+        guest_p0 = game["guest_powers"][0]
+        cd_powers = [pw for pw, flag in game["state"]["civil_disorder"].items() if flag]
+
+        # 1) While opponent still has a unit/SC -> claim-victory must return 409
+        r_early = client.post(
+            f"/api/games/{game_id}/claim-victory",
+            headers=_auth_header(host_tok),
+        )
+        assert r_early.status_code == 409
+
+        # 2) Eliminate opponent completely, keep Civil Disorder power alive with units/SCs
+        units_map: dict[str, list[str]] = {host_p0: ["A PAR"]}
+        centers_map: dict[str, list[str]] = {host_p0: ["PAR", "BRE", "MAR"]}
+        for cd in cd_powers:
+            units_map[cd] = ["A MOS"]
+            centers_map[cd] = ["MOS", "WAR", "STP", "SEV"]
+        eng = DiplomacyEngine.create_custom_position(
+            phase="S1904M",
+            units=units_map,
+            centers=centers_map,
+            civil_disorder=cd_powers,
+            victory_centers=24,
+            clear_default_centers=True,
+        )
+        asyncio.run(
+            models.update_game_state(
+                db_path,
+                game_id,
+                status="ACTIVE",
+                current_phase="S1904M",
+                turn_number=6,
+                state=eng.export_state(),
+            )
+        )
+
+        # Snapshot advertises can_claim_victory for host only
+        pub = client.get(f"/api/games/{game_id}").json()
+        assert pub["can_claim_victory"] is True
+        assert pub["eligible_victory_player_id"] == host_id
+
+        # Eliminated player gets 403 on claim-victory
+        assert client.post(
+            f"/api/games/{game_id}/claim-victory",
+            headers=_auth_header(guest_tok),
+        ).status_code == 403
+
+        # Continuing to play: host hitting ready resolves immediately without guest!
+        r_ready = client.post(
+            f"/api/games/{game_id}/ready",
+            headers=_auth_header(host_tok),
+            json={"is_ready": True},
+        )
+        assert r_ready.status_code == 200
+        assert r_ready.json()["phase_resolved"] is True
+        assert r_ready.json()["state"]["phase"] == "F1904M"
+        assert r_ready.json()["state"]["can_claim_victory"] is True
+
+        # Now connect both WebSockets and claim victory
+        with client.websocket_connect(f"/ws/games/{game_id}") as ws_host:
+            ws_host.send_json({"type": "auth", "token": host_tok})
+            assert ws_host.receive_json()["type"] == "state_sync"
+
+            with client.websocket_connect(f"/ws/games/{game_id}") as ws_guest:
+                ws_guest.send_json({"type": "auth", "token": guest_tok})
+                assert ws_guest.receive_json()["type"] == "state_sync"
+
+                r_claim = client.post(
+                    f"/api/games/{game_id}/claim-victory",
+                    headers=_auth_header(host_tok),
+                )
+                assert r_claim.status_code == 200
+                claimed = r_claim.json()["state"]
+                assert claimed["status"] == "COMPLETED"
+                assert claimed["victory_reason"] == "OPPONENTS_ELIMINATED"
+                assert claimed["winner_player_id"] == host_id
+                assert claimed["winner"] == host_p0
+                assert claimed["can_claim_victory"] is False
+
+                host_evt = ws_host.receive_json()
+                guest_evt = ws_guest.receive_json()
+                assert host_evt["type"] == "state_sync"
+                assert host_evt["state"]["status"] == "COMPLETED"
+                assert guest_evt["type"] == "state_sync"
+                assert guest_evt["state"]["victory_reason"] == "OPPONENTS_ELIMINATED"
+
+        # Persists cleanly across fresh reload
+        reloaded = client.get(f"/api/games/{game_id}").json()
+        assert reloaded["status"] == "COMPLETED"
+        assert reloaded["victory_reason"] == "OPPONENTS_ELIMINATED"
+        assert reloaded["winner_player_id"] == host_id
+        assert reloaded["winner"] == host_p0
+
+        # Claiming again returns 409
+        assert client.post(
+            f"/api/games/{game_id}/claim-victory",
+            headers=_auth_header(host_tok),
+        ).status_code == 409

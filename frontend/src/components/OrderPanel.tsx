@@ -30,6 +30,7 @@ interface OrderPanelProps {
   replayTurn: ReplayTurnResponse | null;
   isReady: boolean;
   submitting: boolean;
+  canClaimVictory: boolean;
   onEditUnit: (power: PowerName, loc: string) => void;
   onRemoveOrder: (power: PowerName, index: number) => void;
   onClearPower: (power: PowerName) => void;
@@ -37,6 +38,7 @@ interface OrderPanelProps {
   onSavePowerOrders: (power: PowerName) => Promise<void>;
   onSaveAllOrders: () => Promise<void>;
   onToggleReady: () => Promise<void>;
+  onClaimVictory: () => Promise<void>;
 }
 
 export function OrderPanel({
@@ -50,6 +52,7 @@ export function OrderPanel({
   replayTurn,
   isReady,
   submitting,
+  canClaimVictory,
   onEditUnit,
   onRemoveOrder,
   onClearPower,
@@ -57,6 +60,7 @@ export function OrderPanel({
   onSavePowerOrders,
   onSaveAllOrders,
   onToggleReady,
+  onClaimVictory,
 }: OrderPanelProps) {
   const [tab, setTab] = useState<PanelTab>("orders");
   const isReplay = replayTurn !== null;
@@ -403,6 +407,16 @@ export function OrderPanel({
 
       {!isReplay && !isCompleted && (
         <footer className="panel-footer">
+          {canClaimVictory && (
+            <button
+              type="button"
+              className="btn-secondary mono panel-footer-btn"
+              disabled={submitting}
+              onClick={() => void onClaimVictory()}
+            >
+              Sieg beanspruchen
+            </button>
+          )}
           {dirtyPowers.size > 0 && (
             <button
               type="button"

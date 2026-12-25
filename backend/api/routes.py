@@ -38,6 +38,7 @@ from backend.engine.player_modes import (
 )
 from backend.engine.presets import get_all_presets
 from backend.schemas.contracts import (
+    ClaimVictoryResponse,
     CreateGameRequest,
     CreateGameResponse,
     GameStateSnapshot,
@@ -53,6 +54,7 @@ from backend.schemas.contracts import (
     SubmitOrdersRequest,
     SubmitOrdersResponse,
     TurnSummary,
+    VictoryReason,
     WsAuthEvent,
     WsClientEvent,
     WsPhaseResolvedEvent,
@@ -164,6 +166,46 @@ async def _get_last_phase_results(
     return prev_turn.results if prev_turn is not None else None
 
 
+def _is_player_eliminated(engine: DiplomacyEngine, player: models.PlayerRecord) -> bool:
+    """Return True iff every power assigned to ``player`` is eliminated."""
+    return bool(player.powers) and all(engine.is_power_eliminated(p) for p in player.powers)
+
+
+def _active_human_players(
+    engine: DiplomacyEngine,
+    players: list[models.PlayerRecord],
+) -> list[models.PlayerRecord]:
+    """Return human players who still control at least one non-eliminated power."""
+    return [p for p in players if not _is_player_eliminated(engine, p)]
+
+
+def _leading_power_for_player(
+    engine: DiplomacyEngine,
+    player: models.PlayerRecord,
+) -> PowerName | None:
+    """Pick the player's strongest power by (centers, units), tie-break alphabetical."""
+    if not player.powers:
+        return None
+    centers = engine.get_centers()
+    units = engine.get_units()
+    return max(
+        player.powers,
+        key=lambda p: (len(centers.get(p, ())), len(units.get(p, ())), tuple(-ord(c) for c in p)),
+    )
+
+
+def _owner_player_id_for_power(
+    players: list[models.PlayerRecord],
+    power: PowerName | None,
+) -> str | None:
+    if power is None:
+        return None
+    for p in players:
+        if power in p.powers:
+            return p.id
+    return None
+
+
 def _build_snapshot_from_records(
     game: models.GameRecord,
     players: list[models.PlayerRecord],
@@ -177,6 +219,37 @@ def _build_snapshot_from_records(
         game.state,
         victory_centers=victory_centers_for_player_count(game.player_count),
     )
+
+    is_completed = game.status == "COMPLETED" or eng.is_game_done()
+    winner_override: PowerName | None = None
+    draw_powers_override: list[PowerName] | None = None
+    winner_player_id: str | None = None
+    victory_reason: VictoryReason | None = None
+    can_claim_victory = False
+    eligible_victory_player_id: str | None = None
+
+    if is_completed:
+        winner_override = game.winner_power or eng.get_winner()
+        draw_powers_override = (
+            list(game.draw_powers) if game.draw_powers else eng.get_draw_powers()
+        )
+        if winner_override is not None and game.draw_powers:
+            draw_powers_override = list(game.draw_powers)
+        winner_player_id = game.winner_player_id or _owner_player_id_for_power(
+            players, winner_override
+        )
+        victory_reason = game.victory_reason
+        if victory_reason is None:
+            if winner_override is not None:
+                victory_reason = "SOLO_CENTERS"
+            elif draw_powers_override:
+                victory_reason = "DRAW"
+    elif game.status == "ACTIVE" and len(players) >= 2:
+        active = _active_human_players(eng, players)
+        if len(active) == 1:
+            can_claim_victory = True
+            eligible_victory_player_id = active[0].id
+
     return eng.to_snapshot(
         game_id=game.id,
         join_code=game.join_code,
@@ -185,6 +258,12 @@ def _build_snapshot_from_records(
         player_count=game.player_count,
         players=player_infos,
         last_phase_results=last_phase_results,
+        winner_override=winner_override,
+        draw_powers_override=draw_powers_override,
+        winner_player_id=winner_player_id,
+        victory_reason=victory_reason,
+        can_claim_victory=can_claim_victory,
+        eligible_victory_player_id=eligible_victory_player_id,
     )
 
 
@@ -279,7 +358,43 @@ async def _resolve_phase_locked(
     )
     result = engine.adjudicate_phase(orders_by_power=stored_orders)
 
-    new_status: GameStatus = "COMPLETED" if result.is_game_done else "ACTIVE"
+    is_done = result.is_game_done
+    state_after = result.state_after
+    new_phase = result.new_phase
+    victory_reason: VictoryReason | None = None
+    winner_player_id: str | None = None
+    winner_power: PowerName | None = None
+    draw_powers: list[PowerName] = []
+
+    if is_done:
+        if result.winner is not None:
+            winner_power = result.winner
+            winner_player_id = _owner_player_id_for_power(players, result.winner)
+            victory_reason = "SOLO_CENTERS"
+        elif result.draw_powers:
+            draw_powers = list(result.draw_powers)
+            victory_reason = "DRAW"
+    elif (
+        game.player_count == 2
+        and result.previous_phase.startswith("F")
+        and result.new_phase_type != "R"
+    ):
+        centers = engine.get_centers()
+        threshold = victory_centers_for_player_count(2)
+        for p in players:
+            combined_scs = sum(len(centers.get(pw, ())) for pw in p.powers)
+            if combined_scs >= threshold:
+                engine.finish_game(p.powers)
+                is_done = True
+                state_after = engine.export_state()
+                new_phase = engine.get_phase()
+                winner_player_id = p.id
+                winner_power = _leading_power_for_player(engine, p)
+                victory_reason = "COALITION_CENTERS"
+                draw_powers = []
+                break
+
+    new_status: GameStatus = "COMPLETED" if is_done else "ACTIVE"
     new_turn_number = game.turn_number + 1
 
     updated_game, _ = await models.commit_phase_resolution(
@@ -289,12 +404,16 @@ async def _resolve_phase_locked(
         resolved_phase=result.previous_phase,
         resolved_phase_type=result.previous_phase_type,
         state_before=result.state_before,
-        state_after=result.state_after,
+        state_after=state_after,
         resolved_orders=result.resolved_orders,
         results=result.results,
         new_status=new_status,
-        new_phase=result.new_phase,
+        new_phase=new_phase,
         new_turn_number=new_turn_number,
+        victory_reason=victory_reason,
+        winner_player_id=winner_player_id,
+        winner_power=winner_power,
+        draw_powers=draw_powers,
     )
     updated_players = await models.list_players(db_path, game.id)
     snapshot = _build_snapshot_from_records(
@@ -306,7 +425,7 @@ async def _resolve_phase_locked(
 
     resolved_event = WsPhaseResolvedEvent(
         previous_phase=result.previous_phase,
-        new_phase=result.new_phase,
+        new_phase=new_phase,
         turn_number=new_turn_number,
         results=result.results,
         state=snapshot,
@@ -684,7 +803,8 @@ async def submit_orders(
         current_player = next(p for p in players if p.id == player.id)
         updated_player_ready = current_player.is_ready
 
-        if desired_ready is True and players and all(p.is_ready for p in players):
+        required_players = _active_human_players(engine, players)
+        if desired_ready is True and required_players and all(p.is_ready for p in required_players):
             (
                 resolved_game,
                 resolved_players,
@@ -753,7 +873,13 @@ async def toggle_ready(
         await models.set_player_ready(db_path, player.id, new_ready)
         players = await models.list_players(db_path, game.id)
 
-        if new_ready and players and all(p.is_ready for p in players):
+        engine = DiplomacyEngine.from_state(
+            game.state,
+            victory_centers=victory_centers_for_player_count(game.player_count),
+        )
+        required_players = _active_human_players(engine, players)
+
+        if new_ready and required_players and all(p.is_ready for p in required_players):
             (
                 resolved_game,
                 resolved_players,
@@ -765,7 +891,7 @@ async def toggle_ready(
         else:
             last_results = await _get_last_phase_results(db_path, game)
             snapshot = _build_snapshot_from_records(
-                game, players, last_phase_results=last_results
+                game, players, last_phase_results=last_results, engine=engine
             )
             final_ready = new_ready
 
@@ -786,6 +912,90 @@ async def toggle_ready(
         phase_resolved=resolved_event is not None,
         state=snapshot,
     )
+
+
+@router.post("/games/{game_id}/claim-victory", response_model=ClaimVictoryResponse)
+async def claim_victory(
+    game_id: str,
+    request: Request,
+    token: str | None = Depends(_extract_http_token),
+) -> ClaimVictoryResponse:
+    """Allow the sole remaining active human player to end the game as a victory."""
+    db_path = _get_db_path(request)
+    lock = get_game_lock(request, game_id)
+
+    async with lock:
+        game = await _require_game(db_path, game_id)
+        player = await _require_player_auth(db_path, game_id, token)
+
+        if game.status != "ACTIVE":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Sieg kann nur in einer aktiven Partie beansprucht werden.",
+            )
+
+        engine = DiplomacyEngine.from_state(
+            game.state,
+            victory_centers=victory_centers_for_player_count(game.player_count),
+        )
+        if engine.is_game_done():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Die Partie ist bereits beendet.",
+            )
+
+        players = await models.list_players(db_path, game.id)
+        active = _active_human_players(engine, players)
+        if len(players) < 2 or len(active) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Es sind noch gegnerische Spieler aktiv.",
+            )
+        if active[0].id != player.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Nur der verbliebene aktive Spieler darf den Sieg beanspruchen.",
+            )
+
+        leading_power = _leading_power_for_player(engine, player)
+        engine.finish_game(player.powers)
+        completed_game = await models.commit_game_completion(
+            db_path,
+            game_id=game.id,
+            turn_number=game.turn_number,
+            state=engine.export_state(),
+            victory_reason="OPPONENTS_ELIMINATED",
+            winner_player_id=player.id,
+            winner_power=leading_power,
+            draw_powers=[],
+        )
+        updated_players = await models.list_players(db_path, game.id)
+        last_results = await _get_last_phase_results(db_path, completed_game)
+        snapshot = _build_snapshot_from_records(
+            completed_game,
+            updated_players,
+            last_phase_results=last_results,
+            engine=engine,
+        )
+
+    if ws_manager.connected_player_ids(game.id):
+        await ws_manager.send_per_player(
+            game.id,
+            lambda pid: _build_private_state_sync(
+                db_path,
+                game.id,
+                pid,
+                game=completed_game,
+                players=updated_players,
+                engine=engine,
+                last_results=last_results,
+                snapshot=snapshot,
+                possible_orders=None,
+                all_submitted_orders={},
+            ),
+        )
+
+    return ClaimVictoryResponse(game_id=completed_game.id, state=snapshot)
 
 
 @router.get("/games/{game_id}/presets", response_model=PresetListResponse)

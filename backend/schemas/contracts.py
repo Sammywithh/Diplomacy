@@ -21,6 +21,12 @@ PowerName = Literal[
 UnitType = Literal["A", "F"]
 PhaseType = Literal["M", "R", "A", "C"]
 GameStatus = Literal["LOBBY", "ACTIVE", "COMPLETED"]
+VictoryReason = Literal[
+    "SOLO_CENTERS",
+    "COALITION_CENTERS",
+    "OPPONENTS_ELIMINATED",
+    "DRAW",
+]
 OrderType = Literal[
     "HOLD",
     "MOVE",
@@ -181,6 +187,10 @@ class GameStateSnapshot(BaseModel):
     last_phase_results: dict[str, list[str]] | None = None
     winner: PowerName | None = None
     draw_powers: list[PowerName] = Field(default_factory=list)
+    winner_player_id: str | None = None
+    victory_reason: VictoryReason | None = None
+    can_claim_victory: bool = False
+    eligible_victory_player_id: str | None = None
 
 
 class CreateGameRequest(BaseModel):
@@ -209,6 +219,11 @@ class JoinGameResponse(BaseModel):
 
 
 class StartGameResponse(BaseModel):
+    game_id: str
+    state: GameStateSnapshot
+
+
+class ClaimVictoryResponse(BaseModel):
     game_id: str
     state: GameStateSnapshot
 

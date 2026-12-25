@@ -124,6 +124,7 @@ interface ArrowGeom {
   dashed: boolean;
   dotted: boolean;
   tone: "ok" | "warn" | "danger" | "neutral";
+  failed: boolean;
   viaConvoy: boolean;
 }
 
@@ -164,6 +165,7 @@ export function DiplomacyMap({
   const [transform, setTransform] = useState({ x: 0, y: 0, scale: 1 });
   const [centers, setCenters] = useState<Record<string, Point>>({});
   const [viewportSize, setViewportSize] = useState({ width: 900, height: 640 });
+  const [showCodes, setShowCodes] = useState(false);
 
   // Inject raw SVG once (avoid re-parsing 2MB SVG on every React render).
   useEffect(() => {
@@ -263,24 +265,8 @@ export function DiplomacyMap({
     };
   }, [fitToViewport]);
 
-  // Compute province ownership / influence lookup
-  const provinceOwner = useMemo(() => {
-    const owner: Record<string, PowerName> = {};
-    for (const [powerKey, locs] of Object.entries(snapshot.influence)) {
-      const power = powerKey as PowerName;
-      for (const loc of locs ?? []) {
-        owner[baseLoc(loc)] = power;
-      }
-    }
-    for (const [powerKey, locs] of Object.entries(snapshot.centers)) {
-      const power = powerKey as PowerName;
-      for (const loc of locs ?? []) {
-        owner[baseLoc(loc)] = power;
-      }
-    }
-    return owner;
-  }, [snapshot.centers, snapshot.influence]);
-
+  // Track owned supply centers strictly from `snapshot.centers` (Fall capture only)
+  // and subtle influence strictly for non-SC land provinces.
   const centerOwner = useMemo(() => {
     const owner: Record<string, PowerName> = {};
     for (const [powerKey, locs] of Object.entries(snapshot.centers)) {
@@ -291,6 +277,20 @@ export function DiplomacyMap({
     }
     return owner;
   }, [snapshot.centers]);
+
+  const nonScInfluence = useMemo(() => {
+    const owner: Record<string, PowerName> = {};
+    for (const [powerKey, locs] of Object.entries(snapshot.influence)) {
+      const power = powerKey as PowerName;
+      for (const loc of locs ?? []) {
+        const base = baseLoc(loc);
+        if (!SUPPLY_CENTERS.has(base)) {
+          owner[base] = power;
+        }
+      }
+    }
+    return owner;
+  }, [snapshot.influence]);
 
   // Update province fills & highlights on the mounted SVG without re-mounting.
   useEffect(() => {
@@ -305,18 +305,9 @@ export function DiplomacyMap({
 
       const base = baseLoc(engineLoc);
       const isSea = SEA_PROVINCES.has(base);
-      const owner = provinceOwner[base];
-
-      if (owner && !isSea) {
-        el.style.fill = POWER_COLORS[owner];
-        el.style.fillOpacity = "0.34";
-      } else if (isSea) {
-        el.style.fill = "var(--map-sea)";
-        el.style.fillOpacity = "1";
-      } else {
-        el.style.fill = "var(--map-land-neutral)";
-        el.style.fillOpacity = "1";
-      }
+      const isSc = SUPPLY_CENTERS.has(base);
+      const scOwner = isSc ? centerOwner[base] : undefined;
+      const infOwner = !isSc ? nonScInfluence[base] : undefined;
 
       const isSelected =
         builder.selectedUnitLoc !== null &&
@@ -327,18 +318,28 @@ export function DiplomacyMap({
       const isBuild = highlights.buildTargets.has(base);
       const isDisband = highlights.disbandTargets.has(base);
 
+      if (isSea) {
+        el.style.fill = "var(--map-sea)";
+        el.style.fillOpacity = "1";
+      } else if (scOwner) {
+        el.style.fill = POWER_COLORS[scOwner];
+        el.style.fillOpacity = isMove || isBuild ? "0.54" : "0.36";
+      } else if (infOwner) {
+        el.style.fill = POWER_COLORS[infOwner];
+        el.style.fillOpacity = isMove || isBuild ? "0.34" : "0.16";
+      } else {
+        el.style.fill = "var(--map-land-neutral)";
+        el.style.fillOpacity = "1";
+      }
+
       el.classList.toggle("is-selected", isSelected);
       el.classList.toggle("is-hl-move", isMove);
       el.classList.toggle("is-hl-support", isSupport);
       el.classList.toggle("is-hl-convoy", isConvoy);
       el.classList.toggle("is-hl-build", isBuild);
       el.classList.toggle("is-hl-disband", isDisband);
-
-      if (isMove || isBuild) {
-        el.style.fillOpacity = owner && !isSea ? "0.52" : "1";
-      }
     }
-  }, [builder.selectedUnitLoc, highlights, provinceOwner]);
+  }, [builder.selectedUnitLoc, centerOwner, highlights, nonScInfluence]);
 
   const handleSvgClick = useCallback(
     (clientX: number, clientY: number) => {
@@ -550,20 +551,18 @@ export function DiplomacyMap({
         const fromPt = getPoint(parsed.fromLoc);
         if (!fromPt) continue;
 
-        const rawRes = orderResults
-          ? findOrderResult(orderStr, orderResults)
-          : undefined;
+        const rawRes =
+          replayOrders !== null && orderResults
+            ? findOrderResult(orderStr, orderResults)
+            : undefined;
         const tone = rawRes
           ? resultTone(interpretResultTokens(rawRes))
           : "neutral";
-        const strokeColor =
-          tone === "danger"
-            ? "var(--status-danger)"
-            : tone === "warn"
-              ? "var(--status-warn)"
-              : tone === "ok" && replayOrders !== null
-                ? "var(--status-ok)"
-                : baseColor;
+        // Always keep arrow shafts in the owning power color so status tones
+        // never masquerade as Turkey yellow, Italy green, or Austria red.
+        const strokeColor = baseColor;
+        const failed =
+          replayOrders !== null && (tone === "warn" || tone === "danger");
 
         const isDislodgedOrder =
           parsed.orderType === "RETREAT" ||
@@ -592,6 +591,7 @@ export function DiplomacyMap({
             dashed: parsed.orderType === "RETREAT",
             dotted: parsed.viaConvoy,
             tone,
+            failed,
             viaConvoy: parsed.viaConvoy,
           });
         } else if (parsed.orderType === "SUPPORT_HOLD") {
@@ -609,6 +609,7 @@ export function DiplomacyMap({
             dashed: true,
             dotted: false,
             tone,
+            failed,
             viaConvoy: false,
           });
         } else if (parsed.orderType === "SUPPORT_MOVE") {
@@ -629,6 +630,7 @@ export function DiplomacyMap({
             dashed: true,
             dotted: false,
             tone,
+            failed,
             viaConvoy: false,
           });
         } else if (parsed.orderType === "CONVOY") {
@@ -649,6 +651,7 @@ export function DiplomacyMap({
             dashed: false,
             dotted: true,
             tone,
+            failed,
             viaConvoy: true,
           });
         } else if (
@@ -668,6 +671,7 @@ export function DiplomacyMap({
             dashed: false,
             dotted: false,
             tone,
+            failed,
             viaConvoy: false,
           });
         }
@@ -713,6 +717,31 @@ export function DiplomacyMap({
     }
     return out;
   }, [centerOwner, centers]);
+
+  const occupiedBases = useMemo(() => {
+    const set = new Set<string>();
+    for (const u of allUnits) {
+      set.add(baseLoc(u.loc));
+    }
+    return set;
+  }, [allUnits]);
+
+  const codePoints = useMemo(() => {
+    if (!showCodes) return [];
+    const out: Array<{ loc: string; x: number; y: number }> = [];
+    for (const loc of Object.keys(mapMapping.engine_to_svg)) {
+      if (mapMapping.special_coasts.includes(loc)) continue;
+      const pt = centers[loc];
+      if (!pt) continue;
+      const dy = occupiedBases.has(loc)
+        ? 25
+        : SUPPLY_CENTERS.has(loc)
+          ? 17
+          : 0;
+      out.push({ loc, x: pt.x, y: pt.y + dy });
+    }
+    return out;
+  }, [centers, occupiedBases, showCodes]);
 
   const targetPoints = useMemo(() => {
     const out: Array<{
@@ -821,16 +850,40 @@ export function DiplomacyMap({
             {arrows.map((a) => {
               if (a.orderType === "HOLD") {
                 return (
-                  <circle
-                    key={a.key}
-                    cx={a.x1}
-                    cy={a.y1}
-                    r={22}
-                    fill="none"
-                    stroke={a.color}
-                    strokeWidth={3}
-                    opacity={0.95}
-                  />
+                  <g key={a.key}>
+                    <circle
+                      cx={a.x1}
+                      cy={a.y1}
+                      r={22}
+                      fill="none"
+                      stroke={a.color}
+                      strokeWidth={3}
+                      opacity={a.failed ? 0.55 : 0.95}
+                    />
+                    {a.failed && (
+                      <g
+                        transform={`translate(${a.x1 + 15}, ${a.y1 - 15})`}
+                        pointerEvents="none"
+                      >
+                        <path
+                          d="M -5 -5 L 5 5 M 5 -5 L -5 5"
+                          stroke="var(--bg-canvas)"
+                          strokeWidth={4.5}
+                          strokeLinecap="square"
+                        />
+                        <path
+                          d="M -5 -5 L 5 5 M 5 -5 L -5 5"
+                          stroke={
+                            a.tone === "danger"
+                              ? "var(--status-danger)"
+                              : "var(--status-warn)"
+                          }
+                          strokeWidth={2.2}
+                          strokeLinecap="square"
+                        />
+                      </g>
+                    )}
+                  </g>
                 );
               }
               if (a.orderType === "BUILD") {
@@ -859,6 +912,8 @@ export function DiplomacyMap({
               const ey = a.y2 - (dy / dist) * shorten;
               const sx = a.x1 + (dx / dist) * 14;
               const sy = a.y1 + (dy / dist) * 14;
+              const mx = (sx + ex) / 2;
+              const my = (sy + ey) / 2;
 
               return (
                 <g key={a.key}>
@@ -873,7 +928,7 @@ export function DiplomacyMap({
                         stroke={a.color}
                         strokeWidth={2}
                         strokeDasharray="3 4"
-                        opacity={0.75}
+                        opacity={a.failed ? 0.45 : 0.75}
                       />
                     )}
                   <line
@@ -884,7 +939,7 @@ export function DiplomacyMap({
                     stroke="var(--bg-canvas)"
                     strokeWidth={a.strokeWidth + 2.5}
                     strokeLinecap="round"
-                    opacity={0.7}
+                    opacity={a.failed ? 0.45 : 0.7}
                   />
                   <line
                     x1={sx}
@@ -893,6 +948,7 @@ export function DiplomacyMap({
                     y2={ey}
                     stroke={a.color}
                     strokeWidth={a.strokeWidth}
+                    opacity={a.failed ? 0.55 : 1}
                     strokeDasharray={
                       a.dotted ? "2 6" : a.dashed ? "8 5" : undefined
                     }
@@ -903,10 +959,58 @@ export function DiplomacyMap({
                         : "url(#dip-arrow-support)"
                     }
                   />
+                  {a.failed && (
+                    <g
+                      transform={`translate(${mx}, ${my})`}
+                      pointerEvents="none"
+                    >
+                      <path
+                        d="M -6 -6 L 6 6 M 6 -6 L -6 6"
+                        stroke="var(--bg-canvas)"
+                        strokeWidth={4.5}
+                        strokeLinecap="square"
+                      />
+                      <path
+                        d="M -6 -6 L 6 6 M 6 -6 L -6 6"
+                        stroke={
+                          a.tone === "danger"
+                            ? "var(--status-danger)"
+                            : "var(--status-warn)"
+                        }
+                        strokeWidth={2.2}
+                        strokeLinecap="square"
+                      />
+                    </g>
+                  )}
                 </g>
               );
             })}
           </g>
+
+          {/* Optional 3-letter official engine code badges (under units) */}
+          {showCodes && (
+            <g className="overlay-codes" pointerEvents="none">
+              {codePoints.map((c) => (
+                <g key={c.loc} transform={`translate(${c.x}, ${c.y})`}>
+                  <rect
+                    x={-15}
+                    y={-7.5}
+                    width={30}
+                    height={15}
+                    rx={2}
+                    className="code-badge-rect"
+                  />
+                  <text
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    className="code-badge-text mono"
+                  >
+                    {c.loc}
+                  </text>
+                </g>
+              ))}
+            </g>
+          )}
 
           {/* Highlight rings for legal targets */}
           <g className="overlay-highlights">
@@ -1113,6 +1217,16 @@ export function DiplomacyMap({
         className="map-zoom-controls"
         onPointerDown={(e) => e.stopPropagation()}
       >
+        <button
+          type="button"
+          className={`btn-icon map-code-toggle mono ${showCodes ? "is-active" : ""}`}
+          onClick={() => setShowCodes((prev) => !prev)}
+          title="Provinz-Kürzel ein-/ausblenden"
+          aria-label="Provinz-Kürzel ein-/ausblenden"
+          aria-pressed={showCodes}
+        >
+          ABC
+        </button>
         <button
           type="button"
           className="btn-icon"

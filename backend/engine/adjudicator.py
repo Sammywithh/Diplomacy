@@ -30,6 +30,7 @@ from backend.schemas.contracts import (
     PowerName,
     UnitRef,
     UnitType,
+    VictoryReason,
 )
 
 VICTORY_CENTERS: int = 18
@@ -504,6 +505,22 @@ class DiplomacyEngine:
             return sorted(outcome)
         return []
 
+    def is_power_eliminated(self, power: str) -> bool:
+        """Return True iff ``power`` has no units, no centers, no retreats, and no orderable locations."""
+        p = normalize_power(power)
+        return (
+            not self.get_units()[p]
+            and not self.get_centers()[p]
+            and not self.get_retreats()[p]
+            and not self.get_orderable_locations(p)
+        )
+
+    def finish_game(self, victors: Iterable[str]) -> None:
+        """Finalize the game via the underlying engine with ``victors``."""
+        norm_victors = [normalize_power(p) for p in victors]
+        self._game._finish(norm_victors)
+        self._tracked_waives.clear()
+
     # ------------------------------------------------------------------
     # Position Setup Helpers (DATC / Unit Tests)
     # ------------------------------------------------------------------
@@ -968,6 +985,12 @@ class DiplomacyEngine:
         players: list[PlayerInfo] | None = None,
         civil_disorder: Mapping[str, bool] | None = None,
         last_phase_results: Mapping[str, list[str]] | None = None,
+        winner_override: PowerName | None = None,
+        draw_powers_override: list[PowerName] | None = None,
+        winner_player_id: str | None = None,
+        victory_reason: VictoryReason | None = None,
+        can_claim_victory: bool = False,
+        eligible_victory_player_id: str | None = None,
     ) -> GameStateSnapshot:
         """Build a ``GameStateSnapshot`` Pydantic model matching ``contracts.py``."""
         raw_units = self.get_units()
@@ -992,10 +1015,20 @@ class DiplomacyEngine:
             for p, flag in civil_disorder.items():
                 cd_state[normalize_power(p)] = bool(flag)
 
-        winner = self.get_winner()
-        draw_powers = self.get_draw_powers()
+        draw_powers = (
+            list(draw_powers_override)
+            if draw_powers_override is not None
+            else self.get_draw_powers()
+        )
+        if winner_override is not None:
+            winner: PowerName | None = winner_override
+        elif draw_powers:
+            winner = None
+        else:
+            winner = self.get_winner()
+
         effective_status: GameStatus = (
-            "COMPLETED" if self.is_game_done() else status
+            "COMPLETED" if (self.is_game_done() or status == "COMPLETED") else status
         )
 
         return GameStateSnapshot(
@@ -1021,6 +1054,10 @@ class DiplomacyEngine:
             ),
             winner=winner,
             draw_powers=draw_powers,
+            winner_player_id=winner_player_id,
+            victory_reason=victory_reason,
+            can_claim_victory=can_claim_victory,
+            eligible_victory_player_id=eligible_victory_player_id,
         )
 
 

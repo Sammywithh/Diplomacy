@@ -7,7 +7,7 @@ import hmac
 import json
 import secrets
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -15,7 +15,13 @@ from typing import Any
 import aiosqlite
 
 from backend.db.database import connect_db
-from backend.schemas.contracts import GameStatus, PhaseType, PowerName, TurnSummary
+from backend.schemas.contracts import (
+    GameStatus,
+    PhaseType,
+    PowerName,
+    TurnSummary,
+    VictoryReason,
+)
 
 
 def utc_now_iso() -> str:
@@ -65,6 +71,10 @@ class GameRecord:
     state: dict[str, Any]
     created_at: str
     updated_at: str
+    victory_reason: VictoryReason | None = None
+    winner_player_id: str | None = None
+    winner_power: PowerName | None = None
+    draw_powers: list[PowerName] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -116,6 +126,8 @@ class OrderWriteItem:
 
 
 def _row_to_game(row: aiosqlite.Row) -> GameRecord:
+    row_keys = set(row.keys())
+    raw_draw = row["draw_powers_json"] if "draw_powers_json" in row_keys else None
     return GameRecord(
         id=str(row["id"]),
         join_code=str(row["join_code"]),
@@ -126,6 +138,10 @@ def _row_to_game(row: aiosqlite.Row) -> GameRecord:
         state=json.loads(row["state_json"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        victory_reason=row["victory_reason"] if "victory_reason" in row_keys else None,
+        winner_player_id=row["winner_player_id"] if "winner_player_id" in row_keys else None,
+        winner_power=row["winner_power"] if "winner_power" in row_keys else None,
+        draw_powers=list(json.loads(raw_draw)) if raw_draw else [],
     )
 
 
@@ -828,12 +844,17 @@ async def commit_phase_resolution(
     new_status: GameStatus,
     new_phase: str,
     new_turn_number: int,
+    victory_reason: VictoryReason | None = None,
+    winner_player_id: str | None = None,
+    winner_power: PowerName | None = None,
+    draw_powers: list[PowerName] | None = None,
 ) -> tuple[GameRecord, TurnRecord]:
     """Atomically persist turn history, advance game state, reset ready flags, and delete archived orders.
 
     All four writes happen inside a single SQLite ``BEGIN IMMEDIATE`` transaction.
     """
     now = utc_now_iso()
+    draw_powers_json = json.dumps(draw_powers) if draw_powers else None
     async with connect_db(db_path) as conn:
         await conn.execute("BEGIN IMMEDIATE")
         try:
@@ -871,6 +892,10 @@ async def commit_phase_resolution(
                        current_phase = ?,
                        turn_number = ?,
                        state_json = ?,
+                       victory_reason = ?,
+                       winner_player_id = ?,
+                       winner_power = ?,
+                       draw_powers_json = ?,
                        updated_at = ?
                  WHERE id = ?
                 """,
@@ -879,6 +904,10 @@ async def commit_phase_resolution(
                     new_phase,
                     new_turn_number,
                     json.dumps(state_after),
+                    victory_reason,
+                    winner_player_id,
+                    winner_power,
+                    draw_powers_json,
                     now,
                     game_id,
                 ),
@@ -907,3 +936,63 @@ async def commit_phase_resolution(
         ).fetchone()
         assert game_row is not None and turn_row is not None
         return _row_to_game(game_row), _row_to_turn(turn_row)
+
+
+async def commit_game_completion(
+    db_path: str | Path,
+    *,
+    game_id: str,
+    turn_number: int,
+    state: dict[str, Any],
+    victory_reason: VictoryReason,
+    winner_player_id: str | None = None,
+    winner_power: PowerName | None = None,
+    draw_powers: list[PowerName] | None = None,
+) -> GameRecord:
+    """Atomically mark a game COMPLETED, persist outcome metadata, reset ready flags, and clear pending orders."""
+    now = utc_now_iso()
+    draw_powers_json = json.dumps(draw_powers) if draw_powers else None
+    async with connect_db(db_path) as conn:
+        await conn.execute("BEGIN IMMEDIATE")
+        try:
+            await conn.execute(
+                """
+                UPDATE games
+                   SET status = 'COMPLETED',
+                       current_phase = 'COMPLETED',
+                       state_json = ?,
+                       victory_reason = ?,
+                       winner_player_id = ?,
+                       winner_power = ?,
+                       draw_powers_json = ?,
+                       updated_at = ?
+                 WHERE id = ?
+                """,
+                (
+                    json.dumps(state),
+                    victory_reason,
+                    winner_player_id,
+                    winner_power,
+                    draw_powers_json,
+                    now,
+                    game_id,
+                ),
+            )
+            await conn.execute(
+                "UPDATE players SET is_ready = 0 WHERE game_id = ?",
+                (game_id,),
+            )
+            await conn.execute(
+                "DELETE FROM orders WHERE game_id = ? AND turn_number = ?",
+                (game_id, turn_number),
+            )
+            await conn.commit()
+        except Exception:
+            await conn.rollback()
+            raise
+
+        game_row = await (
+            await conn.execute("SELECT * FROM games WHERE id = ?", (game_id,))
+        ).fetchone()
+        assert game_row is not None
+        return _row_to_game(game_row)
