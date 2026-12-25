@@ -151,6 +151,7 @@ export function App() {
     gameState?.status === "ACTIVE" &&
     gameState.can_claim_victory &&
     session !== null &&
+    Boolean(session.player_id) &&
     gameState.eligible_victory_player_id === session.player_id;
 
   useEffect(() => {

@@ -854,6 +854,11 @@ button:disabled {
   pointer-events: none !important;
 }
 
+.map-base-layer.is-codes-visible .diplomacy-base-svg #names {
+  opacity: 0.15;
+  transition: opacity 120ms ease-out;
+}
+
 .diplomacy-base-svg #names text,
 .diplomacy-base-svg #names tspan {
   fill: var(--text-primary) !important;

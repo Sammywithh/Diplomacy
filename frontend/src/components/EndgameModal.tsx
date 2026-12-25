@@ -14,10 +14,15 @@ import {
   formatPhase,
 } from "../utils/mapData";
 
-function victoryReasonLabel(reason: VictoryReason | null): string {
+function victoryReasonLabel(
+  reason: VictoryReason | null,
+  playerCount: number
+): string {
   switch (reason) {
     case "SOLO_CENTERS":
-      return "Solo-Sieg (18+ Versorgungszentren)";
+      return playerCount === 2
+        ? "Solo-Sieg (24+ Versorgungszentren)"
+        : "Solo-Sieg (18+ Versorgungszentren)";
     case "COALITION_CENTERS":
       return "Koalitions-Sieg (24+ Versorgungszentren)";
     case "OPPONENTS_ELIMINATED":
@@ -225,7 +230,10 @@ export function EndgameModal({
           <div className="endgame-summary">
             <div className="endgame-winner mono">{headline}</div>
             <div className="endgame-reason mono">
-              {victoryReasonLabel(snapshot.victory_reason).toUpperCase()}
+              {victoryReasonLabel(
+                snapshot.victory_reason,
+                snapshot.player_count
+              ).toUpperCase()}
             </div>
             {winningPowers.length > 0 && (
               <div className="swatch-row mono">

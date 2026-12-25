@@ -785,7 +785,10 @@ export function DiplomacyMap({
           transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`,
         }}
       >
-        <div ref={svgContainerRef} className="map-base-layer" />
+        <div
+          ref={svgContainerRef}
+          className={`map-base-layer ${showCodes ? "is-codes-visible" : ""}`}
+        />
 
         <svg
           className="map-overlay-svg"
